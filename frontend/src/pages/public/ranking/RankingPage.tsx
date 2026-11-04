@@ -326,7 +326,7 @@ export default function RankingPage() {
                               </thead>
                               <tbody>
                                 {visiblesG.map(g => (
-                                  <tr key={g.id_persona}>
+                                  <tr key={`${g.id_persona}-${g.nombre_equipo}`}>
                                     <td>{g.ranking_en_torneo}</td>
                                     <td className={styles.alignLeft}>
                                       <span className={styles.playerName}>{g.apellido}, {g.nombre}</span>

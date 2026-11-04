@@ -214,8 +214,11 @@ def get_tarjetas_acumuladas(
     id_equipo: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
-    """Tarjetas acumuladas por persona y equipo. Con `id_torneo` cuenta toda la
-    competencia: las finales suman con su torneo base."""
+    """Tarjetas acumuladas por persona: una sola fila aunque esté en varios
+    equipos del torneo, con los totales de la persona (que es como se cuentan
+    las suspensiones). Con `id_torneo` cuenta toda la competencia: las finales
+    suman con su torneo base. `id_equipo` deja a quienes figuraron en ese
+    equipo."""
     query_str = "SELECT * FROM vw_tarjetas_acumuladas_torneo WHERE 1=1"
     params = {}
 
@@ -224,7 +227,7 @@ def get_tarjetas_acumuladas(
         params["id_torneo"] = id_competencia(db, id_torneo)
     
     if id_equipo:
-        query_str += " AND id_equipo = :id_equipo"
+        query_str += " AND :id_equipo = ANY(ids_equipo)"
         params["id_equipo"] = id_equipo
 
     # Ordenamos por total de tarjetas primero, luego por las más graves como desempate

@@ -92,7 +92,9 @@ export interface TarjetaAcumulada {
   id_persona: number;
   nombre_persona: string;
   apellido_persona: string;
-  id_equipo: number;
+  /** Una fila por persona: todos los equipos con los que figuró en el torneo. */
+  ids_equipo: number[];
+  /** Nombres de esos equipos unidos con " / ". */
   equipo: string;
   total_tarjetas: number;
   total_verdes: number;

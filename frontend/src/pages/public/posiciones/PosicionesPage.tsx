@@ -315,7 +315,7 @@ export default function PosicionesPage() {
                       </thead>
                       <tbody>
                         {goleadores.slice(0, 5).map(g => (
-                          <tr key={g.id_persona}>
+                          <tr key={`${g.id_persona}-${g.nombre_equipo}`}>
                             <td>{g.ranking_en_torneo}</td>
                             <td className={styles.alignLeft}>
                               <div className={styles.playerName}>{g.nombre} {g.apellido}</div>
@@ -446,7 +446,7 @@ export default function PosicionesPage() {
                       </thead>
                       <tbody>
                         {goleadores.slice(0, 5).map(g => (
-                          <tr key={g.id_persona}>
+                          <tr key={`${g.id_persona}-${g.nombre_equipo}`}>
                             <td>{g.ranking_en_torneo}</td>
                             <td className={styles.alignLeft}>
                               <div className={styles.playerName}>{g.nombre} {g.apellido}</div>

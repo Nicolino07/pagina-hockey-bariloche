@@ -1,7 +1,7 @@
 # app/schemas/vistas.py
 
 from pydantic import BaseModel
-from typing import Literal, Optional, Union
+from typing import List, Literal, Optional, Union
 from datetime import date
 from app.models.enums import RolPersonaTipo, GeneroTipo, TipoTarjeta
 
@@ -168,7 +168,9 @@ class TarjetaAcumulada(BaseModel):
     id_persona: int
     nombre_persona: str
     apellido_persona: str
-    id_equipo: int
+    # Una fila por persona: todos los equipos con los que figuró en planilla
+    # en la competencia (`equipo` los une con " / ").
+    ids_equipo: List[int]
     equipo: str
     total_tarjetas: int
     total_verdes: int
