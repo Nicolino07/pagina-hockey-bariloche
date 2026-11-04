@@ -7,6 +7,12 @@ import axiosPublic from "./axiosPublic";
  * Obtiene los últimos partidos con el detalle de la vista (goles, tarjetas, autores)
  * @param {number} torneoId - Opcional: filtra por un torneo específico
  */
+/** IDs de los torneos que tienen al menos un partido cargado. */
+export const obtenerTorneosConPartidos = async (): Promise<number[]> => {
+  const response = await axiosPublic.get<number[]>(`/partidos/torneos-con-partidos`);
+  return response.data;
+};
+
 export const obtenerPartidosRecientes = async (torneoId?: number) => {
   try {
     const url = torneoId ? `/partidos/recientes?torneo_id=${torneoId}` : `/partidos/recientes`;

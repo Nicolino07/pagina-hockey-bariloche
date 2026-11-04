@@ -17,6 +17,7 @@ from app.services.partidos_services import (
     deshacer_puntos_partido,
     get_partido_by_id,
     get_ultimos_partidos,
+    get_torneos_con_partidos,
     get_historial_por_equipo,
     get_partido_edicion,
     actualizar_planilla_partido,
@@ -45,6 +46,17 @@ def listar_partidos_recientes(
     """
     partidos = get_ultimos_partidos(db, torneo_id=torneo_id)
     return partidos
+
+
+@router.get("/torneos-con-partidos", response_model=List[int])
+def listar_torneos_con_partidos(db: Session = Depends(get_db)) -> List[int]:
+    """
+    Devuelve los IDs de los torneos que tienen partidos cargados. Acceso público.
+
+    Lo usa la página pública de resultados para armar el selector sin tener
+    que descargar todos los partidos de todos los torneos.
+    """
+    return get_torneos_con_partidos(db)
 
 @router.get("/{partido_id}", response_model=PartidoDetalle)
 def detalle_partido(partido_id: int, db: Session = Depends(get_db)):

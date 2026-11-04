@@ -365,14 +365,31 @@ def crear_planilla_partido(db: Session, data, current_user):
 
 
 
-def get_ultimos_partidos(db: Session, torneo_id: int = None, limit: int = 200):
+def get_ultimos_partidos(
+    db: Session, torneo_id: int | None = None, limit: int = 200
+) -> list[PartidoDetallado]:
+    """
+    Devuelve los partidos ordenados del más reciente al más viejo.
+
+    Sin `torneo_id` se aplica `limit` (es un listado global de "últimos
+    partidos"). Con `torneo_id` se devuelven TODOS los partidos del torneo:
+    cortar ahí deja fechas afuera sin aviso.
+    """
     query = db.query(PartidoDetallado)
 
     if torneo_id:
         query = query.filter(PartidoDetallado.id_torneo == torneo_id)
 
-    # Ordenamos por fecha y hora descendente para ver lo más reciente primero
-    return query.order_by(PartidoDetallado.fecha.desc(), PartidoDetallado.horario.desc()).limit(limit).all()
+    query = query.order_by(PartidoDetallado.fecha.desc(), PartidoDetallado.horario.desc())
+    if not torneo_id:
+        query = query.limit(limit)
+    return query.all()
+
+
+def get_torneos_con_partidos(db: Session) -> list[int]:
+    """Devuelve los IDs de los torneos que tienen al menos un partido cargado."""
+    filas = db.query(PartidoDetallado.id_torneo).distinct().all()
+    return [f[0] for f in filas if f[0] is not None]
 
 def get_partido_by_id(db: Session, partido_id: int):
     return db.query(PartidoDetallado).filter(PartidoDetallado.id_partido == partido_id).first()

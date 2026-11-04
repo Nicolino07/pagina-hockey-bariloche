@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { obtenerPartidosRecientes, obtenerDetallePartido } from "../../../api/partidos.api"
+import { obtenerPartidosRecientes, obtenerDetallePartido, obtenerTorneosConPartidos } from "../../../api/partidos.api"
 import { listarTorneosPublico } from "../../../api/torneos.api"
 import { listarFixturePorTorneo } from "../../../api/fixture.api"
 import PartidoDetalleModal from "../../../components/partidos/PartidoDetalleModal"
@@ -39,7 +39,9 @@ export default function ResultadosPage() {
   const navigate = useNavigate()
   const [torneos, setTorneos] = useState<Torneo[]>([])
   const [partidos, setPartidos] = useState<any[]>([])
+  const [idsConPartidos, setIdsConPartidos] = useState<number[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadingPartidos, setLoadingPartidos] = useState(false)
   const [torneoSeleccionado, setTorneoSeleccionado] = useState<number | null>(null)
   const [selectorAbierto, setSelectorAbierto] = useState(false)
   const [selectedPartido, setSelectedPartido] = useState<any>(null)
@@ -60,14 +62,28 @@ export default function ResultadosPage() {
   // Activos y finalizados juntos: el playoff de una liga en curso puede estar
   // ya terminado, y aun así es una pestaña de esa liga.
   useEffect(() => {
-    Promise.all([listarTorneosPublico(false), obtenerPartidosRecientes()])
-      .then(([t, p]) => {
+    Promise.all([listarTorneosPublico(false), obtenerTorneosConPartidos()])
+      .then(([t, ids]) => {
         setTorneos([...t].sort(porCategoria))
-        setPartidos(p)
+        setIdsConPartidos(ids)
       })
       .catch(console.error)
       .finally(() => setLoading(false))
   }, [])
+
+  // Los partidos se piden por torneo: el listado global viene recortado a los
+  // más recientes y dejaba torneos viejos (o fechas sueltas) afuera.
+  useEffect(() => {
+    if (torneoSeleccionado === null) return
+    let cancelado = false
+    setPartidos([])
+    setLoadingPartidos(true)
+    obtenerPartidosRecientes(torneoSeleccionado)
+      .then(p => { if (!cancelado) setPartidos(p ?? []) })
+      .catch(console.error)
+      .finally(() => { if (!cancelado) setLoadingPartidos(false) })
+    return () => { cancelado = true }
+  }, [torneoSeleccionado])
 
   const handleVerDetalle = async (partido: any) => {
     setLoadingDetalle(true)
@@ -117,7 +133,14 @@ export default function ResultadosPage() {
              p.equipo_visitante_nombre?.toLowerCase().includes(eq)
     })
     .filter(p => !filtroFecha || p.fecha?.slice(0, 10) === filtroFecha)
-    .sort((a, b) => b.fecha.localeCompare(a.fecha))
+    // Hay partidos sin fecha (p. ej. walkovers cargados sin programar): van al
+    // final en vez de romper el orden.
+    .sort((a, b) => {
+      if (!a.fecha && !b.fecha) return 0
+      if (!a.fecha) return 1
+      if (!b.fecha) return -1
+      return b.fecha.localeCompare(a.fecha)
+    })
 
   // Fechas disponibles para el selector (del torneo, sin filtro equipo)
   const fechasDisponibles = Array.from(new Set(
@@ -142,7 +165,7 @@ export default function ResultadosPage() {
   })()
 
   // Torneos que tienen partidos cargados
-  const torneosConPartidos = new Set(partidos.map(p => p.id_torneo))
+  const torneosConPartidos = new Set(idsConPartidos)
 
   return (
     <div className={styles.container}>
@@ -247,6 +270,8 @@ export default function ResultadosPage() {
           <div className={styles.colContenido}>
             {!torneoSeleccionado ? (
               <div className={styles.placeholder}>Seleccioná un torneo para ver los resultados</div>
+            ) : loadingPartidos ? (
+              <div className={styles.placeholder}>Cargando partidos...</div>
             ) : partidosFiltrados.length === 0 ? (
               <div className={styles.placeholder}>Sin partidos registrados para este torneo</div>
             ) : (
@@ -354,9 +379,9 @@ export default function ResultadosPage() {
                             </span>
                             <span className={`${styles.equipoNombre} ${styles.equipoVisitante}`}>{p.equipo_visitante_nombre}</span>
                           </div>
-                          {p.numero_fecha && (
+                          {p.numero_fecha ? (
                             <span className={styles.fechaTag}>Fecha {p.numero_fecha}</span>
-                          )}
+                          ) : null}
                         </button>
                       ))}
                     </div>
