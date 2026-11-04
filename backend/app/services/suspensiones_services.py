@@ -18,7 +18,15 @@ from app.models.enums import (
 )
 from app.models.suspension import Suspension
 from app.schemas.suspension import SuspensionCreate
+from app.services.competencia import id_competencia, torneos_de_competencia
 
+
+# Alcance: todo se cuenta por COMPETENCIA, no por torneo suelto. Las finales
+# (torneos con `torneo_base_id`) son la misma competencia que su torneo base:
+# las amarillas se siguen acumulando, una suspensión de la liga se cumple en
+# las finales, y una persona suspendida en la liga figura suspendida al cargar
+# la planilla de una final. Las suspensiones automáticas se guardan con el id
+# del torneo base. Ver `app/services/competencia.py`.
 
 # Fecha/horario de los partidos se cargan en hora local; `creado_en` es UTC.
 _ZONA_LOCAL = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -46,7 +54,7 @@ def equipos_persona_en_torneo(db: Session, id_persona: int, id_torneo: int) -> l
       ese torneo, para no perder el historial si después le dan de baja.
 
     Puede devolver más de un equipo (ej. alguien en el cuerpo técnico de la
-    A y de la B del mismo club).
+    A y de la B del mismo club). Mira toda la competencia (torneo base + finales).
     """
     from app.models.plantel import Plantel
     from app.models.plantel_integrante import PlantelIntegrante
@@ -54,6 +62,7 @@ def equipos_persona_en_torneo(db: Session, id_persona: int, id_torneo: int) -> l
     from app.models.participan_partido import ParticipanPartido
     from app.models.partido import Partido
 
+    ids_torneo = torneos_de_competencia(db, id_torneo)
     vigentes = (
         db.query(Plantel.id_equipo)
         .join(PlantelIntegrante, PlantelIntegrante.id_plantel == Plantel.id_plantel)
@@ -63,8 +72,8 @@ def equipos_persona_en_torneo(db: Session, id_persona: int, id_torneo: int) -> l
             PlantelIntegrante.fecha_baja.is_(None),
             Plantel.activo.is_(True),
             Plantel.borrado_en.is_(None),
-            or_(Plantel.id_torneo == id_torneo, Plantel.id_torneo.is_(None)),
-            InscripcionTorneo.id_torneo == id_torneo,
+            or_(Plantel.id_torneo.in_(ids_torneo), Plantel.id_torneo.is_(None)),
+            InscripcionTorneo.id_torneo.in_(ids_torneo),
             InscripcionTorneo.fecha_baja.is_(None),
         )
     )
@@ -75,7 +84,7 @@ def equipos_persona_en_torneo(db: Session, id_persona: int, id_torneo: int) -> l
         .join(Partido, Partido.id_partido == ParticipanPartido.id_partido)
         .filter(
             PlantelIntegrante.id_persona == id_persona,
-            Partido.id_torneo == id_torneo,
+            Partido.id_torneo.in_(ids_torneo),
         )
     )
     return sorted({row[0] for row in vigentes.union(jugados).all()})
@@ -96,7 +105,8 @@ def _momento_local(instante_utc: datetime) -> tuple[date, time]:
 def _partidos_origen_tarjetas(db: Session, id_persona: int, id_torneo: int) -> tuple[list[int], list[int]]:
     """Partidos que originan suspensiones automáticas de una persona en un
     torneo, en orden cronológico: el de cada 3ª amarilla acumulada (3ª, 6ª, ...)
-    y el de cada roja. Solo cuentan tarjetas VALIDA."""
+    y el de cada roja. Solo cuentan tarjetas VALIDA. Las amarillas se acumulan
+    en toda la competencia (la liga y sus finales)."""
     from app.models.tarjeta import Tarjeta
     from app.models.participan_partido import ParticipanPartido
     from app.models.plantel_integrante import PlantelIntegrante
@@ -109,7 +119,7 @@ def _partidos_origen_tarjetas(db: Session, id_persona: int, id_torneo: int) -> t
         .join(Partido, Partido.id_partido == Tarjeta.id_partido)
         .filter(
             PlantelIntegrante.id_persona == id_persona,
-            Partido.id_torneo == id_torneo,
+            Partido.id_torneo.in_(torneos_de_competencia(db, id_torneo)),
             Tarjeta.estado_tarjeta == EstadoTarjeta.VALIDA,
             Tarjeta.tipo.in_([TipoTarjeta.AMARILLA, TipoTarjeta.ROJA]),
         )
@@ -150,7 +160,7 @@ def _reconciliar_origen(
         db.query(Suspension)
         .filter(
             Suspension.id_persona == id_persona,
-            Suspension.id_torneo == id_torneo,
+            Suspension.id_torneo.in_(torneos_de_competencia(db, id_torneo)),
             Suspension.origen == origen,
             Suspension.estado_suspension != EstadoSuspension.ANULADA,
         )
@@ -182,7 +192,7 @@ def _reconciliar_origen(
         db.add(
             Suspension(
                 id_persona=id_persona,
-                id_torneo=id_torneo,
+                id_torneo=id_competencia(db, id_torneo),
                 id_partido_origen=id_partido,
                 origen=origen,
                 tipo_suspension=TipoSuspension.POR_PARTIDOS,
@@ -249,6 +259,9 @@ def recalcular_cola_suspensiones(
     creación, o el partido de origen si es posterior: un partido jugado antes
     de que el tribunal resolviera no cuenta.
 
+    Los partidos son los de toda la competencia: una suspensión de la liga se
+    cumple en las finales.
+
     Si `id_torneo` es None (suspensión manual sin torneo de origen) no hay
     partidos que resolver."""
     if id_torneo is None:
@@ -258,11 +271,12 @@ def recalcular_cola_suspensiones(
     from app.models.participan_partido import ParticipanPartido
     from app.models.plantel_integrante import PlantelIntegrante
 
+    ids_torneo = torneos_de_competencia(db, id_torneo)
     suspensiones = (
         db.query(Suspension)
         .filter(
             Suspension.id_persona == id_persona,
-            Suspension.id_torneo == id_torneo,
+            Suspension.id_torneo.in_(ids_torneo),
             Suspension.estado_suspension != EstadoSuspension.ANULADA,
             Suspension.tipo_suspension == TipoSuspension.POR_PARTIDOS,
         )
@@ -283,7 +297,7 @@ def recalcular_cola_suspensiones(
     partidos = sorted(
         db.query(Partido)
         .filter(
-            Partido.id_torneo == id_torneo,
+            Partido.id_torneo.in_(ids_torneo),
             Partido.estado_partido.in_([EstadoPartido.TERMINADO, *_ESTADOS_PENDIENTES]),
             or_(Partido.id_equipo_local.in_(ids_equipo), Partido.id_equipo_visitante.in_(ids_equipo)),
         )
@@ -296,7 +310,7 @@ def recalcular_cola_suspensiones(
         row[0] for row in db.query(ParticipanPartido.id_partido)
         .join(PlantelIntegrante, PlantelIntegrante.id_plantel_integrante == ParticipanPartido.id_plantel_integrante)
         .join(Partido, Partido.id_partido == ParticipanPartido.id_partido)
-        .filter(PlantelIntegrante.id_persona == id_persona, Partido.id_torneo == id_torneo)
+        .filter(PlantelIntegrante.id_persona == id_persona, Partido.id_torneo.in_(ids_torneo))
         .all()
     }
 
@@ -379,7 +393,7 @@ def recalcular_cola_por_equipos_en_torneo(
     personas = (
         db.query(Suspension.id_persona)
         .filter(
-            Suspension.id_torneo == id_torneo,
+            Suspension.id_torneo.in_(torneos_de_competencia(db, id_torneo)),
             Suspension.estado_suspension != EstadoSuspension.ANULADA,
             Suspension.tipo_suspension == TipoSuspension.POR_PARTIDOS,
         )
@@ -454,8 +468,8 @@ def listar_suspensiones_activas_por_personas(
       mostrar usando `id_torneo`/`roles_afectados` de cada una.
     - Con `id_torneo` + `rol`: chequeo estricto para un partido/rol concreto
       (planilla de jugadores, designación de árbitros): matchea suspensiones
-      de ESE torneo, o globales cuyo `roles_afectados` sea NULL o incluya
-      `rol`.
+      de la competencia de ese torneo (el torneo base y sus finales), o
+      globales cuyo `roles_afectados` sea NULL o incluya `rol`.
     - Con `rol` + `tipo_suspension` y sin `id_torneo`: chequeo de alta a
       plantel (roles sin designación por partido), solo mira suspensiones
       globales del tipo pedido (ej. POR_FECHA).
@@ -495,7 +509,10 @@ def listar_suspensiones_activas_por_personas(
                 ),
             )
         if id_torneo is not None:
-            alcance = or_(Suspension.id_torneo == id_torneo, alcance_global)
+            alcance = or_(
+                Suspension.id_torneo.in_(torneos_de_competencia(db, id_torneo)),
+                alcance_global,
+            )
         else:
             alcance = alcance_global
         query = query.filter(alcance)
@@ -504,6 +521,12 @@ def listar_suspensiones_activas_por_personas(
         query = query.filter(Suspension.tipo_suspension == tipo_suspension)
 
     resultado: dict[int, list[Suspension]] = {}
+    alcance_por_torneo: dict[int, list[int]] = {}
     for s in query.all():
+        # Para que el frontend sepa en qué torneos aplica (liga + finales).
+        if s.id_torneo is not None:
+            if s.id_torneo not in alcance_por_torneo:
+                alcance_por_torneo[s.id_torneo] = torneos_de_competencia(db, s.id_torneo)
+            s.ids_torneo_alcance = alcance_por_torneo[s.id_torneo]
         resultado.setdefault(s.id_persona, []).append(s)
     return resultado

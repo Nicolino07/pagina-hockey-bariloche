@@ -1,9 +1,15 @@
 """
 Servicios para generación y gestión de fixture de playoff (eliminación directa).
+
+El cuadro guarda su estructura (ver migración 0048): cada partido tiene su
+número de llave y, por lado, de qué llave de la ronda origen sale. Con eso el
+cuadro se recalcula entero (`recalcular_cuadro`) cada vez que cambia un
+resultado, en vez de "avanzar" ganadores de a uno.
 """
 import logging
 import math
 import random
+from dataclasses import dataclass, field
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
@@ -16,7 +22,12 @@ from app.models.posicion import Posicion
 from app.models.torneo import Torneo
 from app.models.enums import RolTorneoTemporada
 from app.models.vistas import TablaPosicionesAnual
-from app.schemas.fixture_playoff import GenerarPlayoffRequest, PlayoffPreviewResponse
+from app.schemas.fixture_playoff import (
+    CruceUpdate,
+    GenerarPlayoffRequest,
+    LadoCruce,
+    PlayoffPreviewResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,38 +167,6 @@ def _orden_cuadro(n: int) -> list[int]:
     return orden
 
 
-def _ordenar_seeds(equipos: list[dict]) -> list[dict]:
-    """
-    Reordena una lista ya ordenada por mérito (mejor primero) para que los
-    enfrentamientos de la primera ronda crucen mejor contra peor y queden en
-    orden de cuadro (ver `_orden_cuadro`). Si la cantidad no es potencia de 2
-    (hay repechaje) se cruza simplemente (1º vs último), (2º vs anteúltimo), etc.
-    """
-    n = len(equipos)
-    if n >= 2 and n & (n - 1) == 0:
-        return [equipos[pos - 1] for pos in _orden_cuadro(n)]
-
-    ordenados: list[dict] = []
-    i, j = 0, n - 1
-    while i < j:
-        ordenados.append(equipos[i])
-        ordenados.append(equipos[j])
-        i += 1
-        j -= 1
-    return ordenados
-
-
-def _placeholders_llave(nombre_ronda_anterior: str, j: int) -> tuple[str, str]:
-    """
-    Placeholders de la llave j (1-based) de una ronda: la enfrentan los
-    ganadores de las llaves contiguas 2j-1 y 2j de la ronda anterior.
-    """
-    return (
-        f"Ganador {nombre_ronda_anterior} {2 * j - 1}",
-        f"Ganador {nombre_ronda_anterior} {2 * j}",
-    )
-
-
 def _obtener_equipos_clasificados(
     db: Session, id_torneo: int, n_equipos: int | None = None
 ) -> list[dict]:
@@ -240,11 +219,12 @@ def _obtener_equipos_automatico(
 ) -> list[dict]:
     """
     Resuelve la lista de equipos para el modo automático.
-    - Con ronda_inicial: toma los N mejores de la tabla del torneo base y los
-      siembra (mejor vs peor) para la primera ronda.
-    - Sin ronda_inicial y con torneo base: toma todos los equipos del base
-      ordenados por posición y los siembra (mejor vs peor).
+    - Con ronda_inicial: toma los N mejores de la tabla del torneo base.
+    - Sin ronda_inicial y con torneo base: toma todos los equipos del base.
     - Sin ronda_inicial y sin torneo base: usa todos los inscriptos al azar.
+
+    Devuelve los equipos de mejor a peor; los cruces los arma
+    `planificar_cuadro_sembrado`.
     """
     if ronda_inicial:
         n_equipos = _EQUIPOS_POR_RONDA.get(ronda_inicial)
@@ -256,7 +236,7 @@ def _obtener_equipos_automatico(
             # Con tabla de referencia — la anual o la del torneo base —
             # clasifican los N mejores, sembrados mejor contra peor.
             clasificados = _obtener_equipos_clasificados(db, id_torneo, n_equipos)
-            return _ordenar_seeds(clasificados)
+            return clasificados
 
         # Sin torneo base (ej: playoff de ascenso/descenso con equipos de
         # distintas divisiones): se toman N equipos entre los inscriptos.
@@ -275,151 +255,214 @@ def _obtener_equipos_automatico(
     torneo = db.get(Torneo, id_torneo)
     if _es_final_anual(torneo) or (torneo and torneo.torneo_base_id):
         clasificados = _obtener_equipos_clasificados(db, id_torneo, None)
-        return _ordenar_seeds(clasificados)
+        return clasificados
 
     equipos = _obtener_equipos(db, id_torneo)
     random.shuffle(equipos)
     return equipos
 
 
-def _calcular_rondas(n_equipos: int) -> list[dict]:
-    """
-    Calcula las rondas necesarias para n_equipos (siempre par).
-    Si n no es potencia de 2, los equipos sobrantes van a un Repechaje previo.
-    Devuelve lista de dicts con nombre, orden, n_partidos, tiene_bye.
-    """
-    rondas = []
-    orden = 1
+# ── Plan del cuadro ───────────────────────────────────────────────────────────
+#
+# El cuadro se arma primero como un plan en memoria (rondas → llaves → de dónde
+# sale cada lado) y después se previsualiza o se guarda. Preview y generación
+# usan el mismo plan, así no se pueden desincronizar.
 
-    # Potencia de 2 superior o igual
-    pot2 = 2 ** math.ceil(math.log2(n_equipos))
 
-    if pot2 != n_equipos:
-        # Equipos que juegan repechaje = 2 * (n_equipos - pot2//2)
-        n_repechaje = 2 * (n_equipos - pot2 // 2)
-        n_bye = n_equipos - n_repechaje
-        rondas.append({
-            "nombre": "Repechaje",
-            "orden": orden,
-            "n_partidos": n_repechaje // 2,
-            "n_bye": n_bye,
-        })
-        orden += 1
-        # Después del repechaje quedan pot2//2 equipos
-        n_siguiente = pot2 // 2
+@dataclass
+class SlotPlan:
+    """Un lado de una llave: un equipo fijo o el resultado de una llave anterior."""
+    equipo: dict | None = None
+    origen_llave: int | None = None
+
+
+@dataclass
+class RondaPlan:
+    nombre: str
+    orden: int
+    llaves: list[tuple[SlotPlan, SlotPlan]]
+    # Índice (en la lista del plan) de la ronda de la que salen los equipos.
+    idx_origen: int | None = None
+    toma_perdedor: bool = False
+    es_tercer_puesto: bool = False
+    byes: list[dict] = field(default_factory=list)
+
+
+def texto_placeholder(toma_perdedor: bool, nombre_ronda_origen: str, llave: int) -> str:
+    """Texto que se muestra mientras una llave no tiene equipo definido."""
+    return f"{'Perdedor' if toma_perdedor else 'Ganador'} {nombre_ronda_origen} {llave}"
+
+
+def _rondas_siguientes(plan: list[RondaPlan], n_llaves: int) -> None:
+    """Agrega al plan las rondas que siguen a una de `n_llaves` llaves, hasta la final.
+
+    Cada llave j de una ronda la juegan los ganadores de las llaves contiguas
+    2j-1 y 2j de la anterior. Es el orden de `_orden_cuadro`: el 1º y el 2º
+    sólo pueden cruzarse en la final.
+    """
+    while n_llaves > 1:
+        n_llaves //= 2
+        idx_ant = len(plan) - 1
+        plan.append(RondaPlan(
+            nombre=_nombre_ronda(n_llaves),
+            orden=len(plan) + 1,
+            idx_origen=idx_ant,
+            llaves=[
+                (SlotPlan(origen_llave=2 * j - 1), SlotPlan(origen_llave=2 * j))
+                for j in range(1, n_llaves + 1)
+            ],
+        ))
+
+
+def _agregar_tercer_puesto(plan: list[RondaPlan]) -> None:
+    """Agrega el partido por el 3er puesto si el cuadro tiene semifinal."""
+    if len(plan) < 2 or len(plan[-2].llaves) != 2:
+        return
+    plan.append(RondaPlan(
+        nombre="Tercer puesto",
+        orden=len(plan) + 1,
+        idx_origen=len(plan) - 2,
+        toma_perdedor=True,
+        es_tercer_puesto=True,
+        llaves=[(SlotPlan(origen_llave=1), SlotPlan(origen_llave=2))],
+    ))
+
+
+def planificar_cuadro_sembrado(equipos: list[dict], tercer_puesto: bool) -> list[RondaPlan]:
+    """
+    Plan de un cuadro a partir de equipos ordenados de mejor a peor.
+
+    Con una cantidad potencia de 2 la primera ronda cruza 1º vs último en orden
+    de cuadro. Si no, los mejores pasan directo (bye) a la segunda ronda y el
+    resto juega un repechaje (mejor vs peor entre ellos); cada ganador del
+    repechaje ocupa en la segunda ronda el lugar de su sembrado.
+    """
+    n = len(equipos)
+    if n < 2:
+        raise HTTPException(400, "Se necesitan al menos 2 equipos para generar el playoff.")
+
+    tam = 2 ** math.ceil(math.log2(n))
+    plan: list[RondaPlan] = []
+
+    if tam == n:
+        orden = _orden_cuadro(n)
+        plan.append(RondaPlan(
+            nombre=_nombre_ronda(n // 2),
+            orden=1,
+            llaves=[
+                (SlotPlan(equipo=equipos[orden[i] - 1]), SlotPlan(equipo=equipos[orden[i + 1] - 1]))
+                for i in range(0, n, 2)
+            ],
+        ))
     else:
-        n_siguiente = n_equipos
+        m = tam // 2              # lugares de la segunda ronda
+        n_repechaje = n - m       # llaves de repechaje
+        n_bye = n - 2 * n_repechaje
+        plan.append(RondaPlan(
+            nombre="Repechaje",
+            orden=1,
+            llaves=[
+                (SlotPlan(equipo=equipos[n_bye + k - 1]), SlotPlan(equipo=equipos[n - k]))
+                for k in range(1, n_repechaje + 1)
+            ],
+            byes=equipos[:n_bye],
+        ))
 
-    while n_siguiente >= 2:
-        n_partidos = n_siguiente // 2
-        rondas.append({
-            "nombre": _nombre_ronda(n_partidos),
-            "orden": orden,
-            "n_partidos": n_partidos,
-            "n_bye": 0,
-        })
-        orden += 1
-        n_siguiente = n_partidos
+        def lugar(sembrado: int) -> SlotPlan:
+            if sembrado <= n_bye:
+                return SlotPlan(equipo=equipos[sembrado - 1])
+            return SlotPlan(origen_llave=sembrado - n_bye)
 
-    return rondas
+        orden = _orden_cuadro(m)
+        plan.append(RondaPlan(
+            nombre=_nombre_ronda(m // 2),
+            orden=2,
+            idx_origen=0,
+            llaves=[(lugar(orden[i]), lugar(orden[i + 1])) for i in range(0, m, 2)],
+        ))
+
+    _rondas_siguientes(plan, len(plan[-1].llaves))
+    if tercer_puesto:
+        _agregar_tercer_puesto(plan)
+    return plan
+
+
+def planificar_cuadro_manual(
+    duelos: list[tuple[dict, dict]], tercer_puesto: bool
+) -> list[RondaPlan]:
+    """Plan con los cruces de la primera ronda elegidos a mano, en el orden dado."""
+    d = len(duelos)
+    if d < 1:
+        raise HTTPException(400, "Se necesitan al menos 2 equipos para generar el playoff.")
+    if d & (d - 1) != 0:
+        raise HTTPException(
+            400,
+            "En la asignación manual la cantidad de cruces tiene que ser 1, 2, 4, 8 o 16. "
+            "Con otra cantidad usá la asignación automática, que arma el repechaje.",
+        )
+    plan = [RondaPlan(
+        nombre=_nombre_ronda(d),
+        orden=1,
+        llaves=[(SlotPlan(equipo=l), SlotPlan(equipo=v)) for l, v in duelos],
+    )]
+    _rondas_siguientes(plan, d)
+    if tercer_puesto:
+        _agregar_tercer_puesto(plan)
+    return plan
+
+
+def _plan_desde_request(
+    db: Session, id_torneo: int, request: GenerarPlayoffRequest
+) -> list[RondaPlan]:
+    if request.asignacion == "manual" and request.duelos:
+        nombres = {e["id"]: e["nombre"] for e in _pool_equipos(db, id_torneo)}
+
+        def equipo(id_equipo: int) -> dict:
+            return {"id": id_equipo, "nombre": nombres.get(id_equipo, f"Equipo {id_equipo}")}
+
+        duelos = [(equipo(d.id_equipo_local), equipo(d.id_equipo_visitante)) for d in request.duelos]
+        return planificar_cuadro_manual(duelos, request.tercer_puesto)
+
+    equipos = _obtener_equipos_automatico(db, id_torneo, request.ronda_inicial)
+    return planificar_cuadro_sembrado(equipos, request.tercer_puesto)
 
 
 def previsualizar_playoff(
     db: Session, id_torneo: int, request: GenerarPlayoffRequest
 ) -> PlayoffPreviewResponse:
-    # En modo manual usamos los duelos como primera ronda
-    if request.asignacion == "manual" and request.duelos:
-        equipos_todos = _pool_equipos(db, id_torneo)
-        equipos_por_id = {e["id"]: e["nombre"] for e in equipos_todos}
-        n_equipos = len(request.duelos) * 2
-        rondas_config = _calcular_rondas(n_equipos)
-        primera_ronda_partidos = [
-            {
-                "local": equipos_por_id.get(d.id_equipo_local, f"Equipo {d.id_equipo_local}"),
-                "visitante": equipos_por_id.get(d.id_equipo_visitante, f"Equipo {d.id_equipo_visitante}"),
-                "placeholder_local": None,
-                "placeholder_visitante": None,
-            }
-            for d in request.duelos
-        ]
-    else:
-        equipos = _obtener_equipos_automatico(db, id_torneo, request.ronda_inicial)
-        n_equipos = len(equipos)
-        rondas_config = _calcular_rondas(n_equipos)
-        equipos_disponibles = list(equipos)
-        primera_ronda_partidos = None  # se calcula abajo
+    """Muestra el cuadro que se generaría, sin guardar nada."""
+    plan = _plan_desde_request(db, id_torneo, request)
+    ida_y_vuelta = request.formato == "ida_y_vuelta"
+
+    def lado(slot: SlotPlan, ronda: RondaPlan) -> tuple[str | None, str | None]:
+        if slot.equipo:
+            return slot.equipo["nombre"], None
+        origen = plan[ronda.idx_origen]
+        return None, texto_placeholder(ronda.toma_perdedor, origen.nombre, slot.origen_llave)
 
     rondas_preview = []
-
-    for i, ronda in enumerate(rondas_config):
+    for ronda in plan:
         partidos = []
-        n = ronda["n_partidos"]
-
-        if i == 0:
-            if primera_ronda_partidos is not None:
-                partidos = primera_ronda_partidos
-            elif ronda.get("n_bye", 0) > 0:
-                jugadores = equipos_disponibles[: n * 2]
-                byes = equipos_disponibles[n * 2 :]
-                for j in range(0, len(jugadores), 2):
-                    partidos.append({
-                        "local": jugadores[j]["nombre"],
-                        "visitante": jugadores[j + 1]["nombre"],
-                        "placeholder_local": None,
-                        "placeholder_visitante": None,
-                    })
-                for bye in byes:
-                    partidos.append({"bye": bye["nombre"]})
-            else:
-                for j in range(0, n * 2, 2):
-                    partidos.append({
-                        "local": equipos_disponibles[j]["nombre"],
-                        "visitante": equipos_disponibles[j + 1]["nombre"],
-                        "placeholder_local": None,
-                        "placeholder_visitante": None,
-                    })
-        else:
-            ronda_anterior = rondas_config[i - 1]
-            nombre_ant = ronda_anterior["nombre"]
-            for j in range(1, n + 1):
-                ph_local, ph_visitante = _placeholders_llave(nombre_ant, j)
-                partidos.append({
-                    "local": None,
-                    "visitante": None,
-                    "placeholder_local": ph_local,
-                    "placeholder_visitante": ph_visitante,
-                })
-
+        for local, visitante in ronda.llaves:
+            nl, phl = lado(local, ronda)
+            nv, phv = lado(visitante, ronda)
+            partidos.append({
+                "local": nl,
+                "visitante": nv,
+                "placeholder_local": phl,
+                "placeholder_visitante": phv,
+            })
+        for bye in ronda.byes:
+            partidos.append({"bye": bye["nombre"]})
         rondas_preview.append({
-            "nombre": ronda["nombre"],
-            "orden": ronda["orden"],
-            "ida_y_vuelta": request.formato == "ida_y_vuelta",
+            "nombre": ronda.nombre,
+            "orden": ronda.orden,
+            "ida_y_vuelta": ida_y_vuelta,
+            "es_tercer_puesto": ronda.es_tercer_puesto,
             "partidos": partidos,
         })
 
-    if request.tercer_puesto:
-        semifinal = _ronda_semifinal(rondas_config)
-        if semifinal:
-            rondas_preview.append({
-                "nombre": "Tercer puesto",
-                "orden": rondas_config[-1]["orden"] + 1,
-                "ida_y_vuelta": request.formato == "ida_y_vuelta",
-                "es_tercer_puesto": True,
-                "partidos": [{
-                    "local": None,
-                    "visitante": None,
-                    "placeholder_local": f"Perdedor {semifinal['nombre']} 1",
-                    "placeholder_visitante": f"Perdedor {semifinal['nombre']} 2",
-                }],
-            })
-
-    total_partidos = sum(
-        len([p for p in r["partidos"] if "bye" not in p])
-        for r in rondas_preview
-    )
-    if request.formato == "ida_y_vuelta":
-        total_partidos *= 2
-
+    total_partidos = sum(len(r.llaves) for r in plan) * (2 if ida_y_vuelta else 1)
     return PlayoffPreviewResponse(
         total_rondas=len(rondas_preview),
         total_partidos=total_partidos,
@@ -428,10 +471,53 @@ def previsualizar_playoff(
     )
 
 
+def _crear_llave(
+    db: Session,
+    id_torneo: int,
+    ronda: FixturePlayoffRonda,
+    numero_llave: int,
+    local: SlotPlan,
+    visitante: SlotPlan,
+    nombre_origen: str | None,
+    username: str,
+) -> list[Partido]:
+    """Crea el partido de una llave (y su vuelta, si la ronda es ida y vuelta)."""
+    def placeholder(slot: SlotPlan) -> str | None:
+        if slot.origen_llave is None or nombre_origen is None:
+            return None
+        return texto_placeholder(ronda.toma_perdedor, nombre_origen, slot.origen_llave)
+
+    def nuevo(a: SlotPlan, b: SlotPlan, es_vuelta: bool) -> Partido:
+        p = Partido(
+            id_torneo=id_torneo,
+            id_fixture_playoff_ronda=ronda.id_fixture_playoff_ronda,
+            numero_llave=numero_llave,
+            es_vuelta=es_vuelta,
+            id_equipo_local=a.equipo["id"] if a.equipo else None,
+            id_equipo_visitante=b.equipo["id"] if b.equipo else None,
+            origen_local_llave=a.origen_llave,
+            origen_visitante_llave=b.origen_llave,
+            placeholder_local=placeholder(a),
+            placeholder_visitante=placeholder(b),
+            # Los partidos de playoff van directamente a PENDIENTE: se ven en
+            # el cuadro público aunque todavía no tengan fecha.
+            estado_partido="PENDIENTE",
+            creado_por=username,
+        )
+        db.add(p)
+        return p
+
+    partidos = [nuevo(local, visitante, False)]
+    if ronda.ida_y_vuelta:
+        # En la vuelta se invierte la localía, y con ella los orígenes.
+        partidos.append(nuevo(visitante, local, True))
+    return partidos
+
+
 def generar_playoff(
     db: Session, id_torneo: int, request: GenerarPlayoffRequest, username: str
 ) -> list:
-    # Verificar que no haya partidos jugados
+    """Genera y guarda el cuadro completo. Sólo si el torneo no tiene partidos jugados."""
     tiene_jugados = (
         db.query(Partido)
         .filter(
@@ -443,6 +529,8 @@ def generar_playoff(
     if tiene_jugados:
         raise HTTPException(400, "El torneo tiene partidos ya jugados. No se puede regenerar el fixture.")
 
+    plan = _plan_desde_request(db, id_torneo, request)
+
     # Limpiar bracket previo: partidos programados (no jugados) y sus rondas.
     db.query(Partido).filter(
         Partido.id_torneo == id_torneo,
@@ -451,223 +539,32 @@ def generar_playoff(
     db.query(FixturePlayoffRonda).filter(FixturePlayoffRonda.id_torneo == id_torneo).delete()
     db.flush()
 
-    if request.asignacion == "manual" and request.duelos:
-        return _generar_playoff_manual(db, id_torneo, request, username)
-
-    equipos = _obtener_equipos_automatico(db, id_torneo, request.ronda_inicial)
-    rondas_config = _calcular_rondas(len(equipos))
-
-    nuevos_partidos = []
-
-    for i, ronda in enumerate(rondas_config):
+    ida_y_vuelta = request.formato == "ida_y_vuelta"
+    rondas_db: list[FixturePlayoffRonda] = []
+    for ronda in plan:
+        origen = rondas_db[ronda.idx_origen] if ronda.idx_origen is not None else None
         ronda_obj = FixturePlayoffRonda(
             id_torneo=id_torneo,
-            nombre=ronda["nombre"],
-            orden=ronda["orden"],
-            ida_y_vuelta=request.formato == "ida_y_vuelta",
+            nombre=ronda.nombre,
+            orden=ronda.orden,
+            ida_y_vuelta=ida_y_vuelta,
+            es_tercer_puesto=ronda.es_tercer_puesto,
+            id_ronda_origen=origen.id_fixture_playoff_ronda if origen else None,
+            toma_perdedor=ronda.toma_perdedor,
             creado_por=username,
         )
         db.add(ronda_obj)
         db.flush()
+        rondas_db.append(ronda_obj)
 
-        n = ronda["n_partidos"]
-
-        if i == 0 and ronda.get("n_bye", 0) > 0:
-            jugadores = equipos[: n * 2]
-            for j in range(0, len(jugadores), 2):
-                nuevos_partidos += _crear_partido_playoff(
-                    db, id_torneo, ronda_obj.id_fixture_playoff_ronda,
-                    id_local=jugadores[j]["id"],
-                    id_visitante=jugadores[j + 1]["id"],
-                    formato=request.formato,
-                    username=username,
-                )
-        elif i == 0:
-            for j in range(0, n * 2, 2):
-                nuevos_partidos += _crear_partido_playoff(
-                    db, id_torneo, ronda_obj.id_fixture_playoff_ronda,
-                    id_local=equipos[j]["id"],
-                    id_visitante=equipos[j + 1]["id"],
-                    formato=request.formato,
-                    username=username,
-                )
-        else:
-            ronda_anterior = rondas_config[i - 1]
-            nombre_ant = ronda_anterior["nombre"]
-            for j in range(1, n + 1):
-                ph_local, ph_visitante = _placeholders_llave(nombre_ant, j)
-                nuevos_partidos += _crear_partido_playoff(
-                    db, id_torneo, ronda_obj.id_fixture_playoff_ronda,
-                    placeholder_local=ph_local,
-                    placeholder_visitante=ph_visitante,
-                    formato=request.formato,
-                    username=username,
-                )
-
-    if request.tercer_puesto:
-        nuevos_partidos += _crear_ronda_tercer_puesto(
-            db, id_torneo, rondas_config, request.formato, username
-        )
-
-    db.commit()
-    for fp in nuevos_partidos:
-        db.refresh(fp)
-
-    from app.services.fixture_services import listar_fixture_por_torneo
-    return listar_fixture_por_torneo(db, id_torneo)
-
-
-def _crear_partido_playoff(
-    db: Session,
-    id_torneo: int,
-    id_ronda: int,
-    formato: str,
-    username: str,
-    id_local: int | None = None,
-    id_visitante: int | None = None,
-    placeholder_local: str | None = None,
-    placeholder_visitante: str | None = None,
-) -> list[Partido]:
-    """Crea 1 o 2 partidos según el formato (ida / ida y vuelta)."""
-    partidos = []
-    p1 = Partido(
-        id_torneo=id_torneo,
-        id_fixture_playoff_ronda=id_ronda,
-        id_equipo_local=id_local,
-        id_equipo_visitante=id_visitante,
-        placeholder_local=placeholder_local,
-        placeholder_visitante=placeholder_visitante,
-        estado_partido="PENDIENTE",  # Los partidos de playoff van directamente a PENDIENTE
-        creado_por=username,
-    )
-    db.add(p1)
-    partidos.append(p1)
-
-    if formato == "ida_y_vuelta" and (id_local or placeholder_local):
-        p2 = Partido(
-            id_torneo=id_torneo,
-            id_fixture_playoff_ronda=id_ronda,
-            id_equipo_local=id_visitante,
-            id_equipo_visitante=id_local,
-            placeholder_local=placeholder_visitante,
-            placeholder_visitante=placeholder_local,
-            estado_partido="PENDIENTE",  # Los partidos de playoff van directamente a PENDIENTE
-            creado_por=username,
-        )
-        db.add(p2)
-        partidos.append(p2)
-
-    db.flush()
-    return partidos
-
-
-def _ronda_semifinal(rondas_config: list[dict]) -> dict | None:
-    """Devuelve la config de la ronda de semifinal (2 partidos) del bracket, o None."""
-    for ronda in rondas_config:
-        if ronda["n_partidos"] == 2:
-            return ronda
-    return None
-
-
-def _crear_ronda_tercer_puesto(
-    db: Session,
-    id_torneo: int,
-    rondas_config: list[dict],
-    formato: str,
-    username: str,
-) -> list[Partido]:
-    """
-    Crea la ronda del partido por el 3er puesto (perdedores de la semifinal).
-    Solo se crea si el bracket tiene semifinal. La ronda se ubica después de la
-    Final (orden = orden_final + 1) y se marca con es_tercer_puesto=True.
-    Devuelve la lista de partidos creados (1 o 2 según el formato).
-    """
-    semifinal = _ronda_semifinal(rondas_config)
-    if not semifinal:
-        return []
-
-    orden = rondas_config[-1]["orden"] + 1
-    ronda_obj = FixturePlayoffRonda(
-        id_torneo=id_torneo,
-        nombre="Tercer puesto",
-        orden=orden,
-        ida_y_vuelta=formato == "ida_y_vuelta",
-        es_tercer_puesto=True,
-        creado_por=username,
-    )
-    db.add(ronda_obj)
+        for numero, (local, visitante) in enumerate(ronda.llaves, start=1):
+            _crear_llave(
+                db, id_torneo, ronda_obj, numero, local, visitante,
+                origen.nombre if origen else None, username,
+            )
     db.flush()
 
-    nombre_sf = semifinal["nombre"]
-    return _crear_partido_playoff(
-        db, id_torneo, ronda_obj.id_fixture_playoff_ronda,
-        placeholder_local=f"Perdedor {nombre_sf} 1",
-        placeholder_visitante=f"Perdedor {nombre_sf} 2",
-        formato=formato,
-        username=username,
-    )
-
-
-def _generar_playoff_manual(
-    db: Session, id_torneo: int, request: GenerarPlayoffRequest, username: str
-) -> list:
-    """
-    Genera playoff con cruces del primer round definidos manualmente.
-    Las rondas siguientes se generan automáticamente con placeholders,
-    usando la misma lógica que el modo automático.
-    """
-    duelos = request.duelos or []
-    n_equipos = len(duelos) * 2
-    if n_equipos < 2:
-        raise HTTPException(400, "Se necesitan al menos 2 equipos para generar el playoff.")
-
-    rondas_config = _calcular_rondas(n_equipos)
-    nuevos_partidos = []
-
-    for i, ronda in enumerate(rondas_config):
-        ronda_obj = FixturePlayoffRonda(
-            id_torneo=id_torneo,
-            nombre=ronda["nombre"],
-            orden=ronda["orden"],
-            ida_y_vuelta=request.formato == "ida_y_vuelta",
-            creado_por=username,
-        )
-        db.add(ronda_obj)
-        db.flush()
-
-        if i == 0:
-            # Primera ronda: usar los duelos definidos manualmente
-            for duelo in duelos:
-                nuevos_partidos += _crear_partido_playoff(
-                    db, id_torneo, ronda_obj.id_fixture_playoff_ronda,
-                    id_local=duelo.id_equipo_local,
-                    id_visitante=duelo.id_equipo_visitante,
-                    formato=request.formato,
-                    username=username,
-                )
-        else:
-            # Rondas siguientes: placeholders automáticos
-            ronda_anterior = rondas_config[i - 1]
-            nombre_ant = ronda_anterior["nombre"]
-            n = ronda["n_partidos"]
-            for j in range(1, n + 1):
-                ph_local, ph_visitante = _placeholders_llave(nombre_ant, j)
-                nuevos_partidos += _crear_partido_playoff(
-                    db, id_torneo, ronda_obj.id_fixture_playoff_ronda,
-                    placeholder_local=ph_local,
-                    placeholder_visitante=ph_visitante,
-                    formato=request.formato,
-                    username=username,
-                )
-
-    if request.tercer_puesto:
-        nuevos_partidos += _crear_ronda_tercer_puesto(
-            db, id_torneo, rondas_config, request.formato, username
-        )
-
     db.commit()
-    for fp in nuevos_partidos:
-        db.refresh(fp)
 
     from app.services.fixture_services import listar_fixture_por_torneo
     return listar_fixture_por_torneo(db, id_torneo)
@@ -735,278 +632,433 @@ def _ganador_por_penales(db: Session, partido: Partido) -> int | None:
     return None
 
 
-def avanzar_ganador(db: Session, id_fixture_partido: int, username: str) -> None:
+# ── Recálculo del cuadro ──────────────────────────────────────────────────────
+#
+# El cuadro no se "avanza" de a un partido: se recalcula entero a partir de los
+# resultados cada vez que algo cambia (planilla nueva o corregida, puntos
+# otorgados o deshechos, cruce editado). Así una corrección se propaga sola por
+# todas las rondas, y deshacerla vuelve el cuadro a como estaba.
+
+
+def _estado(p: Partido) -> str:
+    return str(getattr(p.estado_partido, "value", p.estado_partido))
+
+
+def _resultado_llave(
+    db: Session, partidos: list[Partido], ida_y_vuelta: bool
+) -> tuple[int, int] | None:
     """
-    Cuando un partido de playoff se marca como TERMINADO,
-    busca el partido de la siguiente ronda con el placeholder correspondiente
-    y lo reemplaza por el equipo ganador.
+    `(ganador, perdedor)` de una llave, o `None` si todavía no está definida:
+    falta jugar algún partido, falta un equipo, o terminó empatada sin tanda de
+    penales que la defina.
+
+    En ida y vuelta se suman los goles de los dos partidos y, si la serie queda
+    empatada, decide la tanda del partido de vuelta. Los penales nunca se suman
+    al marcador: sólo definen quién pasa.
     """
-    fp = db.get(Partido, id_fixture_partido)
-    if not fp or not fp.id_fixture_playoff_ronda:
-        return
+    ida = next((p for p in partidos if not p.es_vuelta), None)
+    if ida is None or ida.id_equipo_local is None or ida.id_equipo_visitante is None:
+        return None
+    equipos = {ida.id_equipo_local, ida.id_equipo_visitante}
 
-    ronda = db.get(FixturePlayoffRonda, fp.id_fixture_playoff_ronda)
-    if not ronda:
-        return
+    jugados = [ida]
+    if ida_y_vuelta:
+        vuelta = next((p for p in partidos if p.es_vuelta), None)
+        if vuelta is None or {vuelta.id_equipo_local, vuelta.id_equipo_visitante} != equipos:
+            return None
+        jugados.append(vuelta)
 
-    # La ronda de 3er puesto es terminal: no propaga a ninguna ronda siguiente.
-    if ronda.es_tercer_puesto:
-        return
+    if any(_estado(p) != "TERMINADO" for p in jugados):
+        return None
 
-    from app.models.partido import PartidoDetallado
-    if not fp.id_partido:
-        return
-    db.flush()
-    db.expire_all()
-    resultado = db.get(PartidoDetallado, fp.id_partido)
-    if not resultado:
-        return
+    goles = {e: 0 for e in equipos}
+    for p in jugados:
+        detalle = db.get(PartidoDetallado, p.id_partido)
+        if detalle is None or detalle.goles_local is None or detalle.goles_visitante is None:
+            return None
+        goles[p.id_equipo_local] += detalle.goles_local
+        goles[p.id_equipo_visitante] += detalle.goles_visitante
 
-    gl = resultado.goles_local
-    gv = resultado.goles_visitante
-    if gl is None or gv is None:
-        return
+    a, b = ida.id_equipo_local, ida.id_equipo_visitante
+    if goles[a] > goles[b]:
+        return a, b
+    if goles[b] > goles[a]:
+        return b, a
 
-    if ronda.ida_y_vuelta:
-        # En ida y vuelta necesitamos que ambos partidos de la serie terminen
-        # para poder sumar los goles. Deferimos hasta que el segundo termine.
-        return _avanzar_ganador_ida_vuelta(db, fp, ronda, username)
-
-    if gl > gv:
-        id_ganador = fp.id_equipo_local
-        id_perdedor = fp.id_equipo_visitante
-    elif gv > gl:
-        id_ganador = fp.id_equipo_visitante
-        id_perdedor = fp.id_equipo_local
-    else:
-        # Empatado en el marcador: lo define la tanda de penales, si está
-        # cargada. Los penales no tocan el marcador; sólo deciden quién pasa.
-        id_ganador = _ganador_por_penales(db, fp)
-        if id_ganador is None:
-            logger.info(
-                "Cruce %s empatado y sin definición por penales: el ganador "
-                "queda pendiente de definición manual. Se puede cargar la tanda "
-                "en la planilla del partido.",
-                fp.id_partido,
-            )
-            return  # Empate sin tanda — no avanza automáticamente
-        id_perdedor = (
-            fp.id_equipo_visitante
-            if id_ganador == fp.id_equipo_local
-            else fp.id_equipo_local
-        )
-
-    _asignar_ganador_siguiente_ronda(db, fp, ronda, id_ganador, username)
-
-    # Perdedor de la semifinal → partido por el 3er puesto (si existe)
-    numero_llave = _numero_llave_en_ronda(db, fp, ronda)
-    _asignar_perdedor_tercer_puesto(db, ronda, numero_llave, id_perdedor, username)
+    # Empate: lo define la tanda del último partido de la serie.
+    ganador = _ganador_por_penales(db, jugados[-1])
+    if ganador not in equipos:
+        return None
+    return ganador, (b if ganador == a else a)
 
 
-def _asignar_ganador_siguiente_ronda(
-    db: Session,
-    fp: Partido,
-    ronda: FixturePlayoffRonda,
-    id_ganador: int,
-    username: str,
-) -> None:
-    """Busca el placeholder en la ronda siguiente y lo reemplaza con el equipo ganador."""
-    partidos_ronda = (
-        db.query(Partido)
-        .filter(Partido.id_fixture_playoff_ronda == ronda.id_fixture_playoff_ronda)
-        .order_by(Partido.id_partido)
-        .all()
-    )
-    indices = [p.id_partido for p in partidos_ronda]
-    pos = indices.index(fp.id_partido)
-    numero_llave = pos + 1
-
-    placeholder = f"Ganador {ronda.nombre} {numero_llave}"
-
-    siguientes = (
-        db.query(Partido)
-        .join(FixturePlayoffRonda)
-        .filter(
-            FixturePlayoffRonda.id_torneo == ronda.id_torneo,
-            FixturePlayoffRonda.orden == ronda.orden + 1,
-        )
-        .filter(
-            (Partido.placeholder_local == placeholder) |
-            (Partido.placeholder_visitante == placeholder)
-        )
-        .all()
-    )
-
-    for siguiente in siguientes:
-        if siguiente.placeholder_local == placeholder:
-            siguiente.id_equipo_local = id_ganador
-            siguiente.placeholder_local = None
-        if siguiente.placeholder_visitante == placeholder:
-            siguiente.id_equipo_visitante = id_ganador
-            siguiente.placeholder_visitante = None
-        siguiente.actualizado_por = username
-
-    db.flush()
+def _nombre_equipo(db: Session, id_equipo: int | None) -> str:
+    if id_equipo is None:
+        return "nadie"
+    equipo = db.get(Equipo, id_equipo)
+    return equipo.nombre if equipo else f"equipo {id_equipo}"
 
 
-def _numero_llave_en_ronda(
-    db: Session, fp: Partido, ronda: FixturePlayoffRonda
-) -> int:
-    """Posición (1-based) de la llave del partido dentro de su ronda (formato ida)."""
-    partidos_ronda = (
-        db.query(Partido)
-        .filter(Partido.id_fixture_playoff_ronda == ronda.id_fixture_playoff_ronda)
-        .order_by(Partido.id_partido)
-        .all()
-    )
-    indices = [p.id_partido for p in partidos_ronda]
-    return indices.index(fp.id_partido) + 1
-
-
-def _asignar_perdedor_tercer_puesto(
-    db: Session,
-    ronda: FixturePlayoffRonda,
-    numero_llave: int,
-    id_perdedor: int,
-    username: str,
-) -> None:
-    """
-    Si el torneo tiene una ronda de 3er puesto, coloca al perdedor de la
-    semifinal en el placeholder correspondiente ("Perdedor {ronda} {numero_llave}").
-    En ida y vuelta hay 2 partidos espejados: se actualizan ambos.
-    """
-    tercer = (
+def _rondas_con_partidos(
+    db: Session, id_torneo: int
+) -> tuple[list[FixturePlayoffRonda], dict[int, list[Partido]]]:
+    rondas = (
         db.query(FixturePlayoffRonda)
-        .filter(
-            FixturePlayoffRonda.id_torneo == ronda.id_torneo,
-            FixturePlayoffRonda.es_tercer_puesto.is_(True),
-        )
-        .first()
-    )
-    if not tercer:
-        return
-
-    placeholder = f"Perdedor {ronda.nombre} {numero_llave}"
-    partidos = (
-        db.query(Partido)
-        .filter(Partido.id_fixture_playoff_ronda == tercer.id_fixture_playoff_ronda)
-        .filter(
-            (Partido.placeholder_local == placeholder) |
-            (Partido.placeholder_visitante == placeholder)
-        )
+        .filter(FixturePlayoffRonda.id_torneo == id_torneo)
+        .order_by(FixturePlayoffRonda.orden)
         .all()
     )
-    for p in partidos:
-        if p.placeholder_local == placeholder:
-            p.id_equipo_local = id_perdedor
-            p.placeholder_local = None
-        if p.placeholder_visitante == placeholder:
-            p.id_equipo_visitante = id_perdedor
-            p.placeholder_visitante = None
-        p.actualizado_por = username
+    partidos = {
+        r.id_fixture_playoff_ronda: (
+            db.query(Partido)
+            .filter(Partido.id_fixture_playoff_ronda == r.id_fixture_playoff_ronda)
+            .order_by(Partido.numero_llave.asc().nulls_last(), Partido.es_vuelta, Partido.id_partido)
+            .all()
+        )
+        for r in rondas
+    }
+    return rondas, partidos
 
-    db.flush()
 
-
-def _avanzar_ganador_ida_vuelta(
-    db: Session,
-    fp: Partido,
-    ronda: FixturePlayoffRonda,
-    username: str,
-) -> None:
+def recalcular_cuadro(db: Session, id_torneo: int, username: str) -> list[str]:
     """
-    Para series ida y vuelta: espera que ambos partidos terminen,
-    suma goles y determina el ganador global de la llave.
+    Recalcula quién ocupa cada lugar del cuadro de playoff de un torneo a partir
+    de los resultados actuales, ronda por ronda.
+
+    - Un lugar que sale de una llave ya definida recibe al ganador (o al
+      perdedor, en el 3er puesto). Si la llave dejó de estar definida (se
+      deshizo o se corrigió el resultado), vuelve al placeholder.
+    - Si un lugar tendría que cambiar pero ese partido **ya se jugó**, no se
+      toca nada: se rechaza toda la operación con un 409 que explica qué
+      partido habría que corregir primero. Las correcciones que no cambian
+      quién avanza (un gol, una tarjeta) pasan sin problema.
+
+    No hace commit. Devuelve la lista de cambios aplicados, en lenguaje llano,
+    para mostrarle al admin qué se movió.
     """
-    from app.models.partido import PartidoDetallado
-
-    # Todos los partidos de la ronda ordenados
-    partidos_ronda = (
-        db.query(Partido)
-        .filter(Partido.id_fixture_playoff_ronda == ronda.id_fixture_playoff_ronda)
-        .order_by(Partido.id_partido)
-        .all()
-    )
-
-    indices = [p.id_partido for p in partidos_ronda]
-    pos = indices.index(fp.id_partido)
-    # Los partidos van de a pares: posición 0-1 = llave 1, 2-3 = llave 2, etc.
-    llave_idx = pos // 2
-    numero_llave = llave_idx + 1
-    par = partidos_ronda[llave_idx * 2 : llave_idx * 2 + 2]
-
-    # Ambos deben estar terminados
-    if len(par) < 2 or par[0].estado_partido != "TERMINADO" or par[1].estado_partido != "TERMINADO":
-        return
-    if not par[0].id_partido or not par[1].id_partido:
-        return
-
     db.flush()
+    # La vista de resultados se lee de la base: hay que olvidar lo cacheado.
     db.expire_all()
-    p1 = db.get(PartidoDetallado, par[0].id_partido)
-    p2 = db.get(PartidoDetallado, par[1].id_partido)
-    if not p1 or not p2:
-        return
 
-    gl1 = (p1.goles_local or 0) + (p2.goles_visitante or 0)
-    gv1 = (p1.goles_visitante or 0) + (p2.goles_local or 0)
+    rondas, partidos_por_ronda = _rondas_con_partidos(db, id_torneo)
+    if not any(r.id_ronda_origen for r in rondas):
+        return []
+    por_id = {r.id_fixture_playoff_ronda: r for r in rondas}
 
-    if gl1 > gv1:
-        id_ganador = par[0].id_equipo_local
-        id_perdedor = par[0].id_equipo_visitante
-    elif gv1 > gl1:
-        id_ganador = par[0].id_equipo_visitante
-        id_perdedor = par[0].id_equipo_local
-    else:
-        # Serie empatada en el global: la define la tanda, que se patea en el
-        # partido de VUELTA. Ahí los equipos están invertidos respecto de la
-        # llave, así que `_ganador_por_penales` resuelve contra par[1] y
-        # devuelve un id_equipo, que sirve igual para cualquiera de los dos.
-        id_ganador = _ganador_por_penales(db, par[1])
-        if id_ganador is None:
-            logger.info(
-                "Serie %s-%s empatada y sin definición por penales: el ganador "
-                "queda pendiente de definición manual. Se puede cargar la tanda "
-                "en la planilla del partido de vuelta.",
-                par[0].id_partido,
-                par[1].id_partido,
+    resultados: dict[tuple[int, int], tuple[int, int] | None] = {}
+    cambios: list[str] = []
+    conflictos: list[str] = []
+    equipos_afectados: set[int] = set()
+
+    for ronda in rondas:
+        origen = por_id.get(ronda.id_ronda_origen) if ronda.id_ronda_origen else None
+        partidos = partidos_por_ronda[ronda.id_fixture_playoff_ronda]
+
+        if origen is not None:
+            for p in partidos:
+                for lado in ("local", "visitante"):
+                    llave_origen = getattr(p, f"origen_{lado}_llave")
+                    if llave_origen is None:
+                        continue
+                    resultado = resultados.get((origen.id_fixture_playoff_ronda, llave_origen))
+                    nuevo = None if resultado is None else resultado[1 if ronda.toma_perdedor else 0]
+                    texto = texto_placeholder(ronda.toma_perdedor, origen.nombre, llave_origen)
+                    actual = getattr(p, f"id_equipo_{lado}")
+                    llave_txt = f"{ronda.nombre} {p.numero_llave}" if ronda.nombre != "Final" else "Final"
+
+                    if actual == nuevo:
+                        # Sólo sincroniza el texto (no es un cambio de equipo).
+                        placeholder = None if nuevo else texto
+                        if getattr(p, f"placeholder_{lado}") != placeholder:
+                            setattr(p, f"placeholder_{lado}", placeholder)
+                        continue
+
+                    if _estado(p) == "TERMINADO":
+                        conflictos.append(
+                            f"{llave_txt} ya se jugó con {_nombre_equipo(db, actual)}, "
+                            f"pero ese lugar ({texto}) ahora le corresponde a "
+                            f"{_nombre_equipo(db, nuevo) if nuevo else 'un equipo todavía sin definir'}."
+                        )
+                        continue
+
+                    setattr(p, f"id_equipo_{lado}", nuevo)
+                    setattr(p, f"placeholder_{lado}", None if nuevo else texto)
+                    # La inscripción se completa al cargar la planilla; si quedó
+                    # la del equipo anterior, ya no corresponde.
+                    setattr(p, f"id_inscripcion_{lado}", None)
+                    p.actualizado_por = username
+                    equipos_afectados |= {e for e in (actual, nuevo) if e is not None}
+
+                    if p.es_vuelta:
+                        continue  # el cambio ya se informó con la ida
+                    if nuevo and actual:
+                        cambios.append(
+                            f"{llave_txt}: {_nombre_equipo(db, nuevo)} reemplaza a "
+                            f"{_nombre_equipo(db, actual)} ({texto})."
+                        )
+                    elif nuevo:
+                        cambios.append(f"{llave_txt}: pasa {_nombre_equipo(db, nuevo)} ({texto}).")
+                    else:
+                        cambios.append(
+                            f"{llave_txt}: se quita a {_nombre_equipo(db, actual)}; "
+                            f"queda «{texto}» hasta que se defina."
+                        )
+
+        por_llave: dict[int, list[Partido]] = {}
+        for p in partidos:
+            if p.numero_llave is not None:
+                por_llave.setdefault(p.numero_llave, []).append(p)
+        for llave, ps in por_llave.items():
+            resultados[(ronda.id_fixture_playoff_ronda, llave)] = _resultado_llave(
+                db, ps, ronda.ida_y_vuelta
             )
-            return  # Empate global sin tanda — no avanza automáticamente
-        id_perdedor = (
-            par[0].id_equipo_visitante
-            if id_ganador == par[0].id_equipo_local
-            else par[0].id_equipo_local
+
+    if conflictos:
+        raise HTTPException(
+            409,
+            "No se puede guardar: el cambio altera quién avanza en el playoff y "
+            "el partido siguiente ya se jugó.\n- "
+            + "\n- ".join(dict.fromkeys(conflictos))
+            + "\nPrimero corregí o deshacé ese partido. Las correcciones que no "
+            "cambian quién avanza (goles, tarjetas) se pueden hacer sin problema.",
         )
 
-    # Perdedor de la semifinal → partido por el 3er puesto (si existe)
-    _asignar_perdedor_tercer_puesto(db, ronda, numero_llave, id_perdedor, username)
+    db.flush()
 
-    placeholder = f"Ganador {ronda.nombre} {numero_llave}"
+    if equipos_afectados:
+        # Un equipo que entra o sale de un cruce cambia su "próximo partido",
+        # que es donde se cumplen las suspensiones.
+        from app.services.suspensiones_services import recalcular_cola_por_equipos_en_torneo
+        recalcular_cola_por_equipos_en_torneo(db, id_torneo, sorted(equipos_afectados))
 
-    siguientes = (
+    for cambio in cambios:
+        logger.info("Cuadro del torneo %s (%s): %s", id_torneo, username, cambio)
+    return cambios
+
+
+def recalcular_cuadro_si_playoff(db: Session, partido: Partido, username: str) -> list[str]:
+    """Atajo para los servicios de partidos: recalcula sólo si es de playoff."""
+    if not partido.id_fixture_playoff_ronda:
+        return []
+    return recalcular_cuadro(db, partido.id_torneo, username)
+
+
+def _es_ronda_estructurada(db: Session, ronda: FixturePlayoffRonda) -> bool:
+    """La ronda es parte de un cuadro: recibe equipos de otra o le pasa a otra."""
+    if ronda.id_ronda_origen is not None:
+        return True
+    return (
+        db.query(FixturePlayoffRonda)
+        .filter(FixturePlayoffRonda.id_ronda_origen == ronda.id_fixture_playoff_ronda)
+        .first()
+        is not None
+    )
+
+
+def validar_borrado_partido_playoff(db: Session, partido: Partido) -> None:
+    """
+    Los partidos que forman parte de un cuadro no se borran sueltos: el cuadro
+    perdería una llave y el ganador de la ronda anterior no tendría adónde ir.
+    Para cambiar quién juega un cruce está la edición de cruces.
+    """
+    if not partido.id_fixture_playoff_ronda:
+        return
+    ronda = db.get(FixturePlayoffRonda, partido.id_fixture_playoff_ronda)
+    if ronda and _es_ronda_estructurada(db, ronda):
+        raise HTTPException(
+            400,
+            "Este partido es parte del cuadro de playoff y no se puede borrar suelto. "
+            "Si querés cambiar quién lo juega, usá «Editar cruce»; si querés rehacer "
+            "todo el cuadro, regeneralo.",
+        )
+
+
+def preparar_partido_manual_en_ronda(db: Session, partido: Partido) -> None:
+    """
+    Asigna el número de llave a un partido creado a mano dentro de una ronda.
+    En rondas que son parte de un cuadro generado no se permite: ahí los cruces
+    se cambian editándolos, no agregando partidos sueltos.
+    """
+    if not partido.id_fixture_playoff_ronda:
+        return
+    ronda = db.get(FixturePlayoffRonda, partido.id_fixture_playoff_ronda)
+    if ronda is None:
+        raise HTTPException(404, "Ronda de playoff no encontrada")
+    if _es_ronda_estructurada(db, ronda):
+        raise HTTPException(
+            400,
+            f"La ronda «{ronda.nombre}» es parte del cuadro generado: no se le "
+            "agregan partidos sueltos. Para cambiar quién juega un cruce usá "
+            "«Editar cruce».",
+        )
+    maximo = (
+        db.query(func.max(Partido.numero_llave))
+        .filter(Partido.id_fixture_playoff_ronda == ronda.id_fixture_playoff_ronda)
+        .scalar()
+    )
+    partido.numero_llave = (maximo or 0) + 1
+    partido.es_vuelta = False
+
+
+def editar_cruce(db: Session, id_partido: int, data: CruceUpdate, username: str) -> list[str]:
+    """
+    Cambia quién juega un cruce: cada lado puede salir de una llave de la ronda
+    origen o ser un equipo fijo. En ida y vuelta se aplica a los dos partidos
+    de la serie (en la vuelta, espejado). Después recalcula todo el cuadro y
+    devuelve los cambios.
+
+    Los lados se interpretan respecto del partido de ida.
+    """
+    partido = db.get(Partido, id_partido)
+    if not partido or not partido.id_fixture_playoff_ronda:
+        raise HTTPException(404, "Partido de playoff no encontrado")
+    ronda = db.get(FixturePlayoffRonda, partido.id_fixture_playoff_ronda)
+    if partido.numero_llave is None:
+        raise HTTPException(400, "El partido no tiene una llave asignada en el cuadro.")
+
+    serie = (
         db.query(Partido)
-        .join(FixturePlayoffRonda)
         .filter(
-            FixturePlayoffRonda.id_torneo == ronda.id_torneo,
-            FixturePlayoffRonda.orden == ronda.orden + 1,
-        )
-        .filter(
-            (Partido.placeholder_local == placeholder) |
-            (Partido.placeholder_visitante == placeholder)
+            Partido.id_fixture_playoff_ronda == ronda.id_fixture_playoff_ronda,
+            Partido.numero_llave == partido.numero_llave,
         )
         .all()
     )
+    if any(_estado(p) == "TERMINADO" for p in serie):
+        raise HTTPException(
+            400,
+            "Este cruce ya se jugó: no se puede cambiar quién lo juega. "
+            "Si el resultado está mal, corregí la planilla.",
+        )
+    ida = next((p for p in serie if not p.es_vuelta), partido)
+    vuelta = next((p for p in serie if p.es_vuelta), None)
 
-    for siguiente in siguientes:
-        if siguiente.placeholder_local == placeholder:
-            siguiente.id_equipo_local = id_ganador
-            siguiente.placeholder_local = None
-        if siguiente.placeholder_visitante == placeholder:
-            siguiente.id_equipo_visitante = id_ganador
-            siguiente.placeholder_visitante = None
-        siguiente.actualizado_por = username
+    origen = db.get(FixturePlayoffRonda, ronda.id_ronda_origen) if ronda.id_ronda_origen else None
+    llaves_origen: set[int] = set()
+    if origen:
+        llaves_origen = {
+            n for (n,) in db.query(Partido.numero_llave)
+            .filter(
+                Partido.id_fixture_playoff_ronda == origen.id_fixture_playoff_ronda,
+                Partido.numero_llave.isnot(None),
+            )
+            .distinct()
+        }
 
+    equipos_antes = {e for p in serie for e in (p.id_equipo_local, p.id_equipo_visitante) if e}
+
+    for lado in ("local", "visitante"):
+        valor: LadoCruce | None = getattr(data, lado)
+        if valor is None:
+            continue
+        if (valor.origen_llave is None) == (valor.id_equipo is None):
+            raise HTTPException(400, f"Lado {lado}: indicá una llave de origen o un equipo, no ambos.")
+        if valor.origen_llave is not None:
+            if origen is None:
+                raise HTTPException(
+                    400, f"La ronda «{ronda.nombre}» no recibe equipos de otra ronda: elegí un equipo."
+                )
+            if valor.origen_llave not in llaves_origen:
+                raise HTTPException(
+                    400, f"La ronda «{origen.nombre}» no tiene la llave {valor.origen_llave}."
+                )
+            setattr(ida, f"origen_{lado}_llave", valor.origen_llave)
+            setattr(ida, f"id_equipo_{lado}", None)
+            setattr(ida, f"placeholder_{lado}", texto_placeholder(ronda.toma_perdedor, origen.nombre, valor.origen_llave))
+        else:
+            if db.get(Equipo, valor.id_equipo) is None:
+                raise HTTPException(404, f"Lado {lado}: equipo no encontrado.")
+            setattr(ida, f"origen_{lado}_llave", None)
+            setattr(ida, f"id_equipo_{lado}", valor.id_equipo)
+            setattr(ida, f"placeholder_{lado}", None)
+        setattr(ida, f"id_inscripcion_{lado}", None)
+
+    if ida.id_equipo_local and ida.id_equipo_local == ida.id_equipo_visitante:
+        raise HTTPException(400, "El equipo local y el visitante deben ser distintos.")
+    if (
+        ida.origen_local_llave is not None
+        and ida.origen_local_llave == ida.origen_visitante_llave
+    ):
+        raise HTTPException(400, "Los dos lados no pueden salir de la misma llave.")
+
+    # Cada llave de la ronda origen alimenta un único lugar de esta ronda.
+    usadas_por_otras: dict[int, int] = {}
+    for p in db.query(Partido).filter(
+        Partido.id_fixture_playoff_ronda == ronda.id_fixture_playoff_ronda,
+        Partido.es_vuelta.is_(False),
+        Partido.numero_llave != ida.numero_llave,
+    ):
+        for llave in (p.origen_local_llave, p.origen_visitante_llave):
+            if llave is not None:
+                usadas_por_otras[llave] = p.numero_llave
+    for llave in (ida.origen_local_llave, ida.origen_visitante_llave):
+        if llave is not None and llave in usadas_por_otras:
+            raise HTTPException(
+                400,
+                f"La llave {llave} de «{origen.nombre if origen else ''}» ya alimenta "
+                f"la llave {usadas_por_otras[llave]} de «{ronda.nombre}». Cambiá primero esa.",
+            )
+
+    if vuelta is not None:
+        vuelta.id_equipo_local, vuelta.id_equipo_visitante = ida.id_equipo_visitante, ida.id_equipo_local
+        vuelta.origen_local_llave, vuelta.origen_visitante_llave = ida.origen_visitante_llave, ida.origen_local_llave
+        vuelta.placeholder_local, vuelta.placeholder_visitante = ida.placeholder_visitante, ida.placeholder_local
+        vuelta.id_inscripcion_local = vuelta.id_inscripcion_visitante = None
+        vuelta.actualizado_por = username
+    ida.actualizado_por = username
+
+    cambios = recalcular_cuadro(db, ronda.id_torneo, username)
+
+    equipos_despues = {e for p in serie for e in (p.id_equipo_local, p.id_equipo_visitante) if e}
+    if equipos_antes != equipos_despues:
+        from app.services.suspensiones_services import recalcular_cola_por_equipos_en_torneo
+        recalcular_cola_por_equipos_en_torneo(
+            db, ronda.id_torneo, sorted(equipos_antes | equipos_despues)
+        )
+
+    llave_txt = f"{ronda.nombre} {ida.numero_llave}" if ronda.nombre != "Final" else "Final"
+    db.commit()
+    return [f"Cruce de {llave_txt} actualizado."] + cambios
+
+
+def agregar_tercer_puesto(db: Session, id_torneo: int, username: str) -> list[str]:
+    """Agrega el partido por el 3er puesto a un cuadro que no lo tiene."""
+    rondas, partidos = _rondas_con_partidos(db, id_torneo)
+    if any(r.es_tercer_puesto for r in rondas):
+        raise HTTPException(400, "El cuadro ya tiene partido por el 3er puesto.")
+    principales = [r for r in rondas if not r.es_tercer_puesto]
+    if len(principales) < 2:
+        raise HTTPException(400, "El cuadro no tiene semifinal.")
+
+    final = principales[-1]
+    semifinal = next(
+        (r for r in principales if r.id_fixture_playoff_ronda == final.id_ronda_origen),
+        principales[-2],
+    )
+    llaves_semi = {p.numero_llave for p in partidos[semifinal.id_fixture_playoff_ronda]} - {None}
+    if llaves_semi != {1, 2}:
+        raise HTTPException(400, f"«{semifinal.nombre}» tiene que tener exactamente 2 llaves.")
+
+    ronda = FixturePlayoffRonda(
+        id_torneo=id_torneo,
+        nombre="Tercer puesto",
+        orden=max(r.orden for r in rondas) + 1,
+        ida_y_vuelta=final.ida_y_vuelta,
+        es_tercer_puesto=True,
+        id_ronda_origen=semifinal.id_fixture_playoff_ronda,
+        toma_perdedor=True,
+        creado_por=username,
+    )
+    db.add(ronda)
     db.flush()
+    _crear_llave(
+        db, id_torneo, ronda, 1,
+        SlotPlan(origen_llave=1), SlotPlan(origen_llave=2),
+        semifinal.nombre, username,
+    )
+    cambios = recalcular_cuadro(db, id_torneo, username)
+    db.commit()
+    return ["Se agregó el partido por el 3er puesto."] + cambios
 
 
 def crear_ronda_playoff(db: Session, id_torneo: int, nombre: str, ida_y_vuelta: bool, username: str) -> FixturePlayoffRonda:
@@ -1036,94 +1088,3 @@ def listar_rondas_playoff(db: Session, id_torneo: int) -> list[FixturePlayoffRon
         .order_by(FixturePlayoffRonda.orden)
         .all()
     )
-
-
-def revertir_avance_ganador(db: Session, fp: Partido, username: str) -> list[str]:
-    """
-    Deshace la propagación de este partido hacia rondas posteriores.
-
-    El avance reemplaza el placeholder por el equipo (`placeholder_* = NULL`), así
-    que para revertirlo hay que reconstruir el texto del placeholder y devolverlo
-    a su lugar.
-
-    Sólo revierte los cruces que **todavía no se jugaron**: si la ronda siguiente
-    ya tiene resultado, vaciar el equipo dejaría ese partido sin rival y con goles
-    cargados. En ese caso devuelve una advertencia para que lo corrija una
-    persona.
-
-    Devuelve la lista de advertencias (vacía si salió todo bien).
-    """
-    advertencias: list[str] = []
-
-    if not fp.id_fixture_playoff_ronda:
-        return advertencias
-
-    ronda = db.get(FixturePlayoffRonda, fp.id_fixture_playoff_ronda)
-    if not ronda:
-        return advertencias
-
-    numero_llave = _numero_llave_en_ronda(db, fp, ronda)
-    placeholders = {
-        f"Ganador {ronda.nombre} {numero_llave}",
-        f"Perdedor {ronda.nombre} {numero_llave}",
-    }
-
-    # Los equipos que este cruce pudo haber propagado.
-    equipos_propagables = {fp.id_equipo_local, fp.id_equipo_visitante} - {None}
-    if not equipos_propagables:
-        return advertencias
-
-    posteriores = (
-        db.query(Partido)
-        .join(FixturePlayoffRonda)
-        .filter(
-            FixturePlayoffRonda.id_torneo == ronda.id_torneo,
-            FixturePlayoffRonda.orden > ronda.orden,
-        )
-        .all()
-    )
-
-    for siguiente in posteriores:
-        for lado in ("local", "visitante"):
-            id_equipo = getattr(siguiente, f"id_equipo_{lado}")
-            placeholder_actual = getattr(siguiente, f"placeholder_{lado}")
-
-            # Un slot ocupado por uno de nuestros equipos y sin placeholder es el
-            # que este partido llenó al avanzar.
-            if id_equipo not in equipos_propagables or placeholder_actual:
-                continue
-
-            esperado = next(
-                (
-                    ph for ph in placeholders
-                    # El slot de 3er puesto lo llena el perdedor; el resto, el ganador.
-                    if (ph.startswith("Perdedor") and siguiente.id_fixture_playoff_ronda
-                        and _es_tercer_puesto(db, siguiente))
-                    or (ph.startswith("Ganador") and not (
-                        siguiente.id_fixture_playoff_ronda
-                        and _es_tercer_puesto(db, siguiente)))
-                ),
-                None,
-            )
-            if not esperado:
-                continue
-
-            if siguiente.estado_partido == "TERMINADO" or siguiente.goles:
-                advertencias.append(
-                    f"El partido {siguiente.id_partido} de la ronda siguiente ya "
-                    f"tiene resultado y sigue con el equipo que avanzó desde este "
-                    f"cruce. Hay que corregir la llave a mano."
-                )
-                continue
-
-            setattr(siguiente, f"id_equipo_{lado}", None)
-            setattr(siguiente, f"placeholder_{lado}", esperado)
-            siguiente.actualizado_por = username
-
-    db.flush()
-    return advertencias
-
-
-def _es_tercer_puesto(db: Session, partido: Partido) -> bool:
-    ronda = db.get(FixturePlayoffRonda, partido.id_fixture_playoff_ronda)
-    return bool(ronda and ronda.es_tercer_puesto)

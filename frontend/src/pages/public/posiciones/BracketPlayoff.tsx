@@ -8,17 +8,24 @@ interface Props {
 }
 
 interface Llave {
+  /** Posición de la llave en su ronda (null en cuadros viejos sin estructura). */
+  numero: number | null
   partidos: FixturePartido[]  // 1 o 2 partidos (ida / ida y vuelta)
   golesLocal: number | null
   golesVisitante: number | null
   ganadorId: number | null
+  /** De qué llave de la ronda origen sale cada lado (null = equipo fijo). */
+  origenLocal: number | null
+  origenVisitante: number | null
 }
 
 interface Ronda {
+  id: number
   nombre: string
   orden: number
   llaves: Llave[]
   esTercerPuesto: boolean
+  idRondaOrigen: number | null
 }
 
 function calcularGoles(partido: FixturePartido): { gl: number | null; gv: number | null } {
@@ -27,37 +34,40 @@ function calcularGoles(partido: FixturePartido): { gl: number | null; gv: number
   return { gl: partido.goles_local, gv: partido.goles_visitante }
 }
 
+/** Agrupa los partidos de una ronda en llaves: por número de llave, o de a pares por id en cuadros viejos. */
+function agruparLlaves(ps: FixturePartido[], idaYVuelta: boolean): FixturePartido[][] {
+  if (ps.some(p => p.numero_llave != null)) {
+    const porLlave = new Map<number, FixturePartido[]>()
+    for (const p of ps) {
+      const n = p.numero_llave ?? Number.MAX_SAFE_INTEGER
+      if (!porLlave.has(n)) porLlave.set(n, [])
+      porLlave.get(n)!.push(p)
+    }
+    return [...porLlave.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, grupo]) => grupo.sort((a, b) => Number(!!a.es_vuelta) - Number(!!b.es_vuelta)))
+  }
+  const ordenados = [...ps].sort((a, b) => a.id_fixture_partido - b.id_fixture_partido)
+  const paso = idaYVuelta ? 2 : 1
+  const grupos: FixturePartido[][] = []
+  for (let i = 0; i < ordenados.length; i += paso) grupos.push(ordenados.slice(i, i + paso))
+  return grupos
+}
+
 function construirRondas(partidos: FixturePartido[]): Ronda[] {
-  // Agrupar por ronda
-  const porRonda = new Map<number, { nombre: string; orden: number; partidos: FixturePartido[] }>()
+  const porRonda = new Map<number, FixturePartido[]>()
   for (const p of partidos) {
     if (!p.id_fixture_playoff_ronda) continue
     const key = p.id_fixture_playoff_ronda
-    if (!porRonda.has(key)) {
-      porRonda.set(key, {
-        nombre: p.nombre_ronda_playoff ?? "Ronda",
-        orden: key, // lo reemplazamos abajo
-        partidos: [],
-      })
-    }
-    porRonda.get(key)!.partidos.push(p)
+    if (!porRonda.has(key)) porRonda.set(key, [])
+    porRonda.get(key)!.push(p)
   }
 
-  // Ordenar rondas por nombre_ronda_playoff (usamos el orden que viene del fixture)
-  const rondas = Array.from(porRonda.values()).sort((a, b) =>
-    a.partidos[0].id_fixture_playoff_ronda! - b.partidos[0].id_fixture_playoff_ronda!
-  )
-
-  return rondas.map(r => {
-    // El formato viene de la ronda; en ida y vuelta los partidos van de a pares
-    // (ida, vuelta) ordenados por id, igual que en el backend.
-    const ps = [...r.partidos].sort((a, b) => a.id_fixture_partido - b.id_fixture_partido)
+  const rondas = [...porRonda.entries()].map(([id, ps]) => {
+    const p0 = ps[0]
     const idaYVuelta = ps.some(p => p.ida_y_vuelta_ronda)
 
-    const llaves: Llave[] = []
-    const paso = idaYVuelta ? 2 : 1
-    for (let i = 0; i < ps.length; i += paso) {
-      const grupo = ps.slice(i, i + paso)
+    const llaves: Llave[] = agruparLlaves(ps, idaYVuelta).map(grupo => {
       const p1 = grupo[0]
       let gl: number | null = null
       let gv: number | null = null
@@ -80,14 +90,71 @@ function construirRondas(partidos: FixturePartido[]): Ronda[] {
         else if (gv > gl) ganadorId = p1.id_equipo_visitante
       }
 
-      llaves.push({ partidos: grupo, golesLocal: gl, golesVisitante: gv, ganadorId })
+      return {
+        numero: p1.numero_llave ?? null,
+        partidos: grupo,
+        golesLocal: gl,
+        golesVisitante: gv,
+        ganadorId,
+        origenLocal: p1.origen_local_llave ?? null,
+        origenVisitante: p1.origen_visitante_llave ?? null,
+      }
+    })
+
+    const nombre = p0.nombre_ronda_playoff ?? "Ronda"
+    return {
+      id,
+      nombre,
+      orden: p0.orden_ronda_playoff ?? id,
+      llaves,
+      esTercerPuesto: ps.some(p => p.es_tercer_puesto) || nombre.toLowerCase().includes("tercer puesto"),
+      idRondaOrigen: p0.id_ronda_origen ?? null,
     }
-
-    const esTercerPuesto = r.partidos.some(p => p.es_tercer_puesto) ||
-      r.nombre.toLowerCase().includes("tercer puesto")
-
-    return { nombre: r.nombre, orden: r.partidos[0].id_fixture_playoff_ronda!, llaves, esTercerPuesto }
   })
+
+  return rondas.sort((a, b) => a.orden - b.orden)
+}
+
+/**
+ * Ordena las llaves de cada ronda siguiendo el árbol desde la final: cada
+ * ronda se acomoda según de dónde salen los lados de la siguiente. Así las
+ * líneas del cuadro nunca se cruzan, aunque los cruces no sean contiguos.
+ */
+function ordenarParaDibujo(rondas: Ronda[]): Ronda[] {
+  const res = rondas.map(r => ({ ...r, llaves: [...r.llaves] }))
+  for (let i = res.length - 1; i > 0; i--) {
+    const destino = res[i]
+    const previa = res[i - 1]
+    if (destino.idRondaOrigen !== previa.id) continue
+    const orden: Llave[] = []
+    for (const llave of destino.llaves) {
+      for (const origen of [llave.origenLocal, llave.origenVisitante]) {
+        const fuente = previa.llaves.find(l => l.numero === origen)
+        if (fuente && !orden.includes(fuente)) orden.push(fuente)
+      }
+    }
+    for (const llave of previa.llaves) if (!orden.includes(llave)) orden.push(llave)
+    previa.llaves = orden
+  }
+  return res
+}
+
+/** Pares [llave origen, llave destino] (índices) entre una ronda y la siguiente. */
+function conexiones(ronda: Ronda, siguiente: Ronda): [number, number][] {
+  const conEstructura = siguiente.idRondaOrigen === ronda.id &&
+    siguiente.llaves.some(l => l.origenLocal != null || l.origenVisitante != null)
+  if (!conEstructura) {
+    // Cuadros viejos sin estructura: se asumen llaves contiguas.
+    return ronda.llaves.map((_, li) => [li, Math.floor(li / 2)] as [number, number])
+  }
+  const pares: [number, number][] = []
+  siguiente.llaves.forEach((llave, di) => {
+    for (const origen of [llave.origenLocal, llave.origenVisitante]) {
+      const si = ronda.llaves.findIndex(l => l.numero === origen)
+      if (si >= 0) pares.push([si, di])
+    }
+  })
+  return pares
 }
 
 function nombreEquipo(p: FixturePartido, lado: "local" | "visitante"): string {
@@ -194,7 +261,7 @@ export default function BracketPlayoff({ partidos, onPartidoClick }: Props) {
 
   const rondas = construirRondas(partidos)
   // El partido por el 3er puesto se muestra aparte, fuera del flujo del bracket.
-  const rondasPrincipales = rondas.filter(r => !r.esTercerPuesto)
+  const rondasPrincipales = ordenarParaDibujo(rondas.filter(r => !r.esTercerPuesto))
   const rondaTercerPuesto = rondas.find(r => r.esTercerPuesto) ?? null
 
   useEffect(() => {
@@ -224,9 +291,8 @@ export default function BracketPlayoff({ partidos, onPartidoClick }: Props) {
       rondasPrincipales.forEach((ronda, ri) => {
         if (ri >= rondasPrincipales.length - 1) return
 
-        ronda.llaves.forEach((_, li) => {
+        conexiones(ronda, rondasPrincipales[ri + 1]).forEach(([li, destinoIdx]) => {
           const llaveActual = container.querySelector<HTMLElement>(`[data-llave="${ri}-${li}"]`)
-          const destinoIdx = Math.floor(li / 2)
           const llaveDest = container.querySelector<HTMLElement>(`[data-llave="${ri + 1}-${destinoIdx}"]`)
           if (!llaveActual || !llaveDest) return
 
@@ -336,7 +402,7 @@ export default function BracketPlayoff({ partidos, onPartidoClick }: Props) {
           <canvas className={styles.canvas} ref={canvasRef} />
 
           {rondasPrincipales.map((ronda, ri) => (
-            <div key={ronda.orden} className={styles.rondaCol}>
+            <div key={ronda.id} className={styles.rondaCol}>
               <div className={styles.rondaNombre}>{ronda.nombre}</div>
               <div className={styles.llavesCol}>
                 {ronda.llaves.map((llave, li) => (

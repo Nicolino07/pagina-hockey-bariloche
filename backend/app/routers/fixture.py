@@ -33,12 +33,17 @@ from app.services.playoff_services import (
     generar_playoff,
     listar_rondas_playoff,
     crear_ronda_playoff,
+    recalcular_cuadro,
+    editar_cruce,
+    agregar_tercer_puesto,
 )
 from app.schemas.fixture_playoff import (
     GenerarPlayoffRequest,
     PlayoffPreviewResponse,
     PlayoffRondaResponse,
     PlayoffRondaCreate,
+    CruceUpdate,
+    InformeCuadroResponse,
 )
 
 router = APIRouter(prefix="/fixture", tags=["Fixture"])
@@ -199,6 +204,46 @@ def generar_playoff_torneo(
 ):
     """Genera y guarda el bracket completo del playoff. Requiere ADMIN o superior."""
     return generar_playoff(db, id_torneo, data, current_user.username)
+
+
+@router.post("/playoff/recalcular/{id_torneo}", response_model=InformeCuadroResponse)
+def recalcular_cuadro_torneo(
+    id_torneo: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_admin),
+):
+    """
+    Recalcula el cuadro del playoff a partir de los resultados actuales y
+    devuelve qué cambió. Normalmente no hace falta (se recalcula solo con cada
+    planilla o corrección); sirve para verificar el cuadro. Requiere ADMIN.
+    """
+    cambios = recalcular_cuadro(db, id_torneo, current_user.username)
+    db.commit()
+    return InformeCuadroResponse(cambios=cambios)
+
+
+@router.put("/playoff/cruce/{id_partido}", response_model=InformeCuadroResponse)
+def editar_cruce_playoff(
+    id_partido: int,
+    data: CruceUpdate,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_admin),
+):
+    """
+    Cambia quién juega un cruce (de qué llave sale cada lado, o un equipo fijo)
+    y recalcula el cuadro. No se puede si el cruce ya se jugó. Requiere ADMIN.
+    """
+    return InformeCuadroResponse(cambios=editar_cruce(db, id_partido, data, current_user.username))
+
+
+@router.post("/playoff/tercer-puesto/{id_torneo}", response_model=InformeCuadroResponse)
+def agregar_tercer_puesto_playoff(
+    id_torneo: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_admin),
+):
+    """Agrega el partido por el 3er puesto a un cuadro que no lo tiene. Requiere ADMIN."""
+    return InformeCuadroResponse(cambios=agregar_tercer_puesto(db, id_torneo, current_user.username))
 
 
 # ── Por ID (al final para no capturar rutas literales) ─────────────────────────

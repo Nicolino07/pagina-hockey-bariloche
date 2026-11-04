@@ -66,6 +66,12 @@ def _enriquecer_partido(p: Partido, db: Session) -> dict:
         "nombre_ronda_playoff": ronda.nombre if ronda else None,
         "es_tercer_puesto": ronda.es_tercer_puesto if ronda else False,
         "ida_y_vuelta_ronda": ronda.ida_y_vuelta if ronda else False,
+        "orden_ronda_playoff": ronda.orden if ronda else None,
+        "id_ronda_origen": ronda.id_ronda_origen if ronda else None,
+        "numero_llave": p.numero_llave,
+        "es_vuelta": bool(p.es_vuelta),
+        "origen_local_llave": p.origen_local_llave,
+        "origen_visitante_llave": p.origen_visitante_llave,
         "creado_en": p.creado_en,
         "creado_por": p.creado_por,
     }
@@ -112,6 +118,10 @@ def crear_fixture_partido(db: Session, data: FixturePartidoCreate, username: str
         estado_partido=data.estado if data.estado else ("PENDIENTE" if data.fecha_programada else "BORRADOR"),
         creado_por=username,
     )
+    # En una ronda de playoff se le asigna su llave (y se rechaza si la ronda
+    # es parte de un cuadro generado).
+    from app.services.playoff_services import preparar_partido_manual_en_ronda
+    preparar_partido_manual_en_ronda(db, p)
     db.add(p)
     db.flush()
 
@@ -182,20 +192,22 @@ def actualizar_fixture_partido(
     if "estado" in cambios:
         p.estado_partido = cambios["estado"]
 
-    # transición automática de estado según la fecha
+    # transición automática de estado según la fecha. Un cruce de playoff no
+    # vuelve a BORRADOR al quedar sin fecha: el cuadro se muestra siempre,
+    # aunque diga «Fecha a confirmar».
     if "estado" not in cambios:
         estado_actual = str(getattr(p.estado_partido, "value", p.estado_partido))
         if p.fecha and estado_actual == "BORRADOR":
             p.estado_partido = "PENDIENTE"
-        elif not p.fecha and estado_actual == "PENDIENTE":
+        elif not p.fecha and estado_actual == "PENDIENTE" and not p.id_fixture_playoff_ronda:
             p.estado_partido = "BORRADOR"
 
     p.actualizado_por = username
 
-    # avanzar ganador automáticamente en playoffs
-    if str(getattr(p.estado_partido, "value", p.estado_partido)) == "TERMINADO" and p.id_fixture_playoff_ronda:
-        from app.services.playoff_services import avanzar_ganador
-        avanzar_ganador(db, p.id_partido, username)
+    # En playoff, un cambio de estado (p. ej. TERMINADO o ANULADO) puede
+    # cambiar quién avanza: se recalcula el cuadro.
+    from app.services.playoff_services import recalcular_cuadro_si_playoff
+    recalcular_cuadro_si_playoff(db, p, username)
 
     # Una reprogramación puede cambiar cuál es "el próximo partido real" de los
     # equipos involucrados, así que se recalcula la cola de suspensiones.
@@ -217,6 +229,9 @@ def eliminar_fixture_partido(db: Session, id_fixture_partido: int):
         raise HTTPException(404, "Partido del fixture no encontrado")
     if str(getattr(p.estado_partido, "value", p.estado_partido)) == "TERMINADO":
         raise HTTPException(400, "No se puede eliminar un partido ya jugado")
+
+    from app.services.playoff_services import validar_borrado_partido_playoff
+    validar_borrado_partido_playoff(db, p)
 
     id_torneo = p.id_torneo
     ids_equipo = [e for e in (p.id_equipo_local, p.id_equipo_visitante) if e is not None]

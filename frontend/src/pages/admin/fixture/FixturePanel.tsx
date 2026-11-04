@@ -13,6 +13,9 @@ import {
   generarPlayoff,
   listarRondasPlayoff,
   crearRondaPlayoff,
+  recalcularCuadroPlayoff,
+  editarCrucePlayoff,
+  agregarTercerPuestoPlayoff,
 } from "../../../api/fixture.api"
 import type { Torneo } from "../../../types/torneo"
 import type { InscripcionTorneoDetalle } from "../../../types/inscripcion"
@@ -132,6 +135,14 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
   const [otorgarPuntosModal, setOtorgarPuntosModal] = useState(false)
   const [partidoOtorgarPuntos, setPartidoOtorgarPuntos] = useState<FixturePartido | null>(null)
   const [deshaciendoPuntos, setDeshaciendoPuntos] = useState<number | null>(null)
+
+  // Cuadro de playoff: qué cambió en la última operación y edición de cruces.
+  const [informeCuadro, setInformeCuadro] = useState<string[] | null>(null)
+  const [cruceEditando, setCruceEditando] = useState<FixturePartido | null>(null)
+  // Valor de cada lado: "o:N" = sale de la llave N de la ronda origen; "e:ID" = equipo fijo.
+  const [cruceForm, setCruceForm] = useState<{ local: string; visitante: string }>({ local: "", visitante: "" })
+  const [guardandoCruce, setGuardandoCruce] = useState(false)
+  const [accionCuadro, setAccionCuadro] = useState(false)
   const [otorgandoPuntos, setOtorgandoPuntos] = useState(false)
 
   useEffect(() => {
@@ -497,6 +508,86 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
    * Deshace una entrega de puntos hecha por error. Recalcula la tabla, que es
    * el punto: mientras no se recalcule el torneo sigue con los puntos mal dados.
    */
+  /** Vuelve a pedir el fixture y las rondas (el cuadro puede haber cambiado entero). */
+  async function recargarFixture() {
+    if (!torneoId) return
+    setLoadingPartidos(true)
+    try {
+      const [fix, rondas] = await Promise.all([
+        listarFixturePorTorneoAdmin(torneoId),
+        esPlayoff ? listarRondasPlayoff(torneoId) : Promise.resolve(rondasPlayoff),
+      ])
+      setPartidos(fix)
+      setRondasPlayoff(rondas)
+    } finally {
+      setLoadingPartidos(false)
+    }
+  }
+
+  async function handleRecalcularCuadro() {
+    if (!torneoId) return
+    setAccionCuadro(true)
+    try {
+      const res = await recalcularCuadroPlayoff(torneoId)
+      setInformeCuadro(res.cambios.length ? res.cambios : ["El cuadro ya estaba al día: no hubo cambios."])
+      await recargarFixture()
+    } catch (e: any) {
+      alert(mensajeDeError(e, "No se pudo recalcular el cuadro."))
+    } finally {
+      setAccionCuadro(false)
+    }
+  }
+
+  async function handleAgregarTercerPuesto() {
+    if (!torneoId) return
+    if (!confirm("¿Agregar el partido por el 3er puesto (perdedores de las semifinales)?")) return
+    setAccionCuadro(true)
+    try {
+      const res = await agregarTercerPuestoPlayoff(torneoId)
+      setInformeCuadro(res.cambios)
+      await recargarFixture()
+    } catch (e: any) {
+      alert(mensajeDeError(e, "No se pudo agregar el 3er puesto."))
+    } finally {
+      setAccionCuadro(false)
+    }
+  }
+
+  function valorLadoCruce(p: FixturePartido, lado: "local" | "visitante"): string {
+    const origen = lado === "local" ? p.origen_local_llave : p.origen_visitante_llave
+    if (origen != null) return `o:${origen}`
+    const equipo = lado === "local" ? p.id_equipo_local : p.id_equipo_visitante
+    return equipo ? `e:${equipo}` : ""
+  }
+
+  function abrirEditarCruce(p: FixturePartido) {
+    setCruceEditando(p)
+    setCruceForm({ local: valorLadoCruce(p, "local"), visitante: valorLadoCruce(p, "visitante") })
+  }
+
+  async function guardarCruce() {
+    if (!cruceEditando) return
+    const lado = (v: string) => {
+      if (!v) return undefined
+      const [tipo, valor] = v.split(":")
+      return tipo === "o" ? { origen_llave: Number(valor) } : { id_equipo: Number(valor) }
+    }
+    setGuardandoCruce(true)
+    try {
+      const res = await editarCrucePlayoff(cruceEditando.id_fixture_partido, {
+        local: lado(cruceForm.local),
+        visitante: lado(cruceForm.visitante),
+      })
+      setInformeCuadro(res.cambios)
+      setCruceEditando(null)
+      await recargarFixture()
+    } catch (e: any) {
+      alert(mensajeDeError(e, "No se pudo guardar el cruce."))
+    } finally {
+      setGuardandoCruce(false)
+    }
+  }
+
   async function handleDeshacerPuntos(p: FixturePartido) {
     if (!p.id_partido_real) return
 
@@ -512,15 +603,8 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
     setDeshaciendoPuntos(p.id_partido_real)
     try {
       const res = await deshacerPuntosPartido(p.id_partido_real)
-      if (res.advertencias?.length) {
-        alert("Entrega deshecha, con observaciones:\n\n" + res.advertencias.join("\n"))
-      }
-      if (torneoId) {
-        setLoadingPartidos(true)
-        const fix = await listarFixturePorTorneoAdmin(torneoId)
-        setPartidos(fix)
-        setLoadingPartidos(false)
-      }
+      if (res.advertencias?.length) setInformeCuadro(res.advertencias)
+      await recargarFixture()
     } catch (e: any) {
       alert(e?.response?.data?.detail || "No se pudo deshacer la entrega de puntos.")
     } finally {
@@ -639,10 +723,49 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
     return fa - fb
   })
 
+  // Por orden de ronda y, dentro de cada ronda, por llave (ida antes que vuelta).
   const partidosPlayoff = [...partidos].sort((a, b) =>
+    (a.orden_ronda_playoff ?? Infinity) - (b.orden_ronda_playoff ?? Infinity) ||
     (a.id_fixture_playoff_ronda ?? Infinity) - (b.id_fixture_playoff_ronda ?? Infinity) ||
+    (a.numero_llave ?? Infinity) - (b.numero_llave ?? Infinity) ||
+    Number(!!a.es_vuelta) - Number(!!b.es_vuelta) ||
     a.id_fixture_partido - b.id_fixture_partido
   )
+
+  const rondaPorId = Object.fromEntries(rondasPlayoff.map(r => [r.id_fixture_playoff_ronda, r]))
+
+  /** La ronda es parte de un cuadro generado: recibe equipos de otra o le pasa a otra. */
+  function esRondaEstructurada(idRonda: number | null | undefined): boolean {
+    if (!idRonda) return false
+    return !!rondaPorId[idRonda]?.id_ronda_origen || rondasPlayoff.some(r => r.id_ronda_origen === idRonda)
+  }
+
+  /** «Ganador Cuartos de final 2»: de dónde sale un lado del cruce, o null si es un equipo fijo. */
+  function textoOrigen(p: FixturePartido, lado: "local" | "visitante"): string | null {
+    const llave = lado === "local" ? p.origen_local_llave : p.origen_visitante_llave
+    const ronda = p.id_fixture_playoff_ronda ? rondaPorId[p.id_fixture_playoff_ronda] : undefined
+    const origen = ronda?.id_ronda_origen ? rondaPorId[ronda.id_ronda_origen] : undefined
+    if (llave == null || !origen) return null
+    return `${ronda?.toma_perdedor ? "Perdedor" : "Ganador"} ${origen.nombre} ${llave}`
+  }
+
+  /** Llaves de la ronda origen de un cruce, para elegir de dónde sale cada lado. */
+  function opcionesOrigen(p: FixturePartido): { valor: string; texto: string }[] {
+    const ronda = p.id_fixture_playoff_ronda ? rondaPorId[p.id_fixture_playoff_ronda] : undefined
+    const origen = ronda?.id_ronda_origen ? rondaPorId[ronda.id_ronda_origen] : undefined
+    if (!origen) return []
+    const prefijo = ronda?.toma_perdedor ? "Perdedor" : "Ganador"
+    const llaves = partidos.filter(x => x.id_fixture_playoff_ronda === origen.id_fixture_playoff_ronda && !x.es_vuelta && x.numero_llave != null)
+    return llaves
+      .sort((a, b) => (a.numero_llave ?? 0) - (b.numero_llave ?? 0))
+      .map(x => ({
+        valor: `o:${x.numero_llave}`,
+        texto: `${prefijo} ${origen.nombre} ${x.numero_llave} (${x.nombre_equipo_local ?? x.placeholder_local ?? "?"} vs ${x.nombre_equipo_visitante ?? x.placeholder_visitante ?? "?"})`,
+      }))
+  }
+
+  const cuadroEstructurado = rondasPlayoff.some(r => r.id_ronda_origen)
+  const tieneTercerPuesto = rondasPlayoff.some(r => r.es_tercer_puesto)
 
   const fechasExistentes = [...new Set(partidosOrdenados.map(p => p.numero_fecha ?? 0))].sort((a, b) => a - b)
 
@@ -657,6 +780,12 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
             {partidos.length > 0 && (
               <>
                 <Button onClick={() => setModalPDF(true)}>Exportar PDF</Button>
+                {esPlayoff && cuadroEstructurado && (
+                  <Button onClick={handleRecalcularCuadro} disabled={accionCuadro}>↻ Recalcular cuadro</Button>
+                )}
+                {esPlayoff && cuadroEstructurado && !tieneTercerPuesto && (
+                  <Button onClick={handleAgregarTercerPuesto} disabled={accionCuadro}>+ 3er puesto</Button>
+                )}
                 <button className={styles.btnEliminarFixture} onClick={handleEliminarFixtureCompleto}>
                   Eliminar fixture
                 </button>
@@ -665,6 +794,19 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
           </>
         )}
       </div>
+
+      {/* Qué cambió en el cuadro con la última operación: el admin ve cada movimiento. */}
+      {informeCuadro && informeCuadro.length > 0 && (
+        <div className={styles.informeCuadro}>
+          <div className={styles.informeCuadroHeader}>
+            <strong>Cambios en el cuadro</strong>
+            <button className={styles.modalCloseBtn} onClick={() => setInformeCuadro(null)} aria-label="Cerrar">×</button>
+          </div>
+          <ul>
+            {informeCuadro.map((c, i) => <li key={i}>{c}</li>)}
+          </ul>
+        </div>
+      )}
 
       {/* Panel de generación automática — solo visible al abrir */}
       {torneoId && mostrarGenerador && !preview && !previewPlayoff && (
@@ -1184,13 +1326,14 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
           ) : partidos.length === 0 ? (
             <p className={styles.infoMsg}>No hay partidos programados para este torneo.</p>
           ) : esPlayoff ? (
-            // Agrupado por ronda de playoff. Rondas y partidos van por id, que es
-            // como el backend numera las llaves («Ganador Cuartos de final 1»).
-            [...new Set(partidosPlayoff.map(p => p.nombre_ronda_playoff ?? "Sin ronda"))].map(ronda => {
-              const ps = partidosPlayoff.filter(p => (p.nombre_ronda_playoff ?? "Sin ronda") === ronda)
+            // Agrupado por ronda de playoff, en orden de ronda y de llave.
+            [...new Set(partidosPlayoff.map(p => p.id_fixture_playoff_ronda ?? 0))].map(idRonda => {
+              const ps = partidosPlayoff.filter(p => (p.id_fixture_playoff_ronda ?? 0) === idRonda)
+              const ronda = ps[0]?.nombre_ronda_playoff ?? "Sin ronda"
               const idaYVuelta = ps.some(p => p.ida_y_vuelta_ronda)
+              const estructurada = esRondaEstructurada(idRonda)
               return (
-                <div key={ronda} className={styles.fechaBloque}>
+                <div key={idRonda} className={styles.fechaBloque}>
                   <div className={styles.fechaBloqueHeader}>
                     <span className={styles.fechaNro}>{ronda}</span>
                     {idaYVuelta && (
@@ -1214,9 +1357,23 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
                       <tbody>
                         {ps.map((p, i) => (
                           <tr key={p.id_fixture_partido}>
-                            <td>{idaYVuelta ? `${Math.floor(i / 2) + 1} (${i % 2 === 0 ? "ida" : "vuelta"})` : i + 1}</td>
-                            <td>{p.nombre_equipo_local ?? p.placeholder_local ?? "—"}</td>
-                            <td>{p.nombre_equipo_visitante ?? p.placeholder_visitante ?? "—"}</td>
+                            <td>
+                              {p.numero_llave != null
+                                ? (idaYVuelta ? `${p.numero_llave} (${p.es_vuelta ? "vuelta" : "ida"})` : p.numero_llave)
+                                : (idaYVuelta ? `${Math.floor(i / 2) + 1} (${i % 2 === 0 ? "ida" : "vuelta"})` : i + 1)}
+                            </td>
+                            {(["local", "visitante"] as const).map(lado => {
+                              const nombre = lado === "local" ? p.nombre_equipo_local : p.nombre_equipo_visitante
+                              const placeholder = lado === "local" ? p.placeholder_local : p.placeholder_visitante
+                              const origen = textoOrigen(p, lado)
+                              return (
+                                <td key={lado}>
+                                  {nombre ?? placeholder ?? "—"}
+                                  {/* De dónde viene el equipo: así se ve por qué está en este cruce. */}
+                                  {nombre && origen && <div className={styles.origenTxt}>{origen}</div>}
+                                </td>
+                              )
+                            })}
                             <td>
                               {p.estado === "TERMINADO" && p.goles_local != null
                                 ? <span className={styles.resScore}>{p.goles_local} - {p.goles_visitante}</span>
@@ -1268,9 +1425,15 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
                                     </>
                                   )}
                                   <button className={styles.btnEditar} onClick={() => abrirFormularioEdicion(p)}>Editar fixture</button>
+                                  {estructurada && !p.es_vuelta && p.numero_llave != null && (
+                                    <button className={styles.btnEditar} onClick={() => abrirEditarCruce(p)}>Editar cruce</button>
+                                  )}
                                 </>
                               )}
-                              <button className={styles.btnEliminar} onClick={() => handleEliminar(p)}>Eliminar</button>
+                              {/* Un cruce del cuadro no se borra suelto: se edita o se regenera el cuadro. */}
+                              {!estructurada && (
+                                <button className={styles.btnEliminar} onClick={() => handleEliminar(p)}>Eliminar</button>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -1377,6 +1540,59 @@ export default function FixturePanel({ torneo }: FixturePanelProps) {
             })
           )}
         </section>
+      )}
+
+      {/* Modal editar cruce de playoff */}
+      {cruceEditando && (
+        <div className={styles.modalOverlay} onClick={() => setCruceEditando(null)}>
+          <div className={`${styles.modalContent} ${styles.cruceModal}`} onClick={e => e.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <div>
+                <h2>Editar cruce</h2>
+                <p className={styles.modalSubHeader}>
+                  {cruceEditando.nombre_ronda_playoff} {cruceEditando.numero_llave}
+                </p>
+              </div>
+              <button className={styles.modalCloseBtn} onClick={() => setCruceEditando(null)}>×</button>
+            </div>
+            <div className={styles.cruceBody}>
+              <p className={styles.infoMsg}>
+                Elegí de qué llave sale cada lado. El cuadro se recalcula solo con los resultados
+                y vas a ver qué cambió. Un equipo fijo sólo hace falta si el cruce no depende de otra llave.
+              </p>
+              {(["local", "visitante"] as const).map(lado => (
+                <div key={lado} className={styles.formGroup}>
+                  <label className={styles.label}>{lado === "local" ? "Local" : "Visitante"}</label>
+                  <select
+                    className={styles.select}
+                    value={cruceForm[lado]}
+                    onChange={e => setCruceForm(f => ({ ...f, [lado]: e.target.value }))}
+                  >
+                    <option value="">— Sin cambios —</option>
+                    {opcionesOrigen(cruceEditando).length > 0 && (
+                      <optgroup label="Sale de una llave">
+                        {opcionesOrigen(cruceEditando).map(o => (
+                          <option key={o.valor} value={o.valor}>{o.texto}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Equipo fijo">
+                      {inscripciones.map(i => (
+                        <option key={i.id_equipo} value={`e:${i.id_equipo}`}>{i.nombre_equipo}</option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+              ))}
+              <div className={styles.cruceAcciones}>
+                <button className={styles.btnCancelarPreview} onClick={() => setCruceEditando(null)}>Cancelar</button>
+                <Button onClick={guardarCruce} disabled={guardandoCruce}>
+                  {guardandoCruce ? "Guardando…" : "Guardar cruce"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal detalle de partido jugado */}

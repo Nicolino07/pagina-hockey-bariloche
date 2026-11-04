@@ -4,14 +4,18 @@ import type { Suspension } from "../types/suspension"
 
 /**
  * Una suspensión de torneo (las automáticas por tarjetas, o una manual con
- * torneo) nace y muere en su torneo de origen: solo aplica en ese torneo.
+ * torneo) aplica en su competencia: el torneo de origen y sus finales, que son
+ * el mismo torneo con otro nombre (`ids_torneo_alcance`, lo arma el backend).
  * Una global (manual, sin torneo, marcada así de forma explícita) aplica en
  * cualquiera, salvo que restrinja roles y no incluya el rol dado.
  * `idTorneo` null = contexto sin torneo (ej. plantel histórico): solo cuentan
  * las globales.
  */
 export function aplicaASuspension(s: Suspension, rol: string, idTorneo: number | null): boolean {
-  if (s.id_torneo != null) return s.id_torneo === idTorneo
+  if (s.id_torneo != null) {
+    if (idTorneo == null) return false
+    return s.ids_torneo_alcance?.length ? s.ids_torneo_alcance.includes(idTorneo) : s.id_torneo === idTorneo
+  }
   return !s.roles_afectados || s.roles_afectados.length === 0 || s.roles_afectados.includes(rol as any)
 }
 

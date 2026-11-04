@@ -18,6 +18,7 @@ from app.schemas.vistas import (
     VallaMenosVencida,
     JugadorParticipoTorneo
 )
+from app.services.competencia import id_competencia
 
 
 
@@ -181,6 +182,8 @@ def get_tarjetas_filtradas(
     id_persona: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
+    """Tarjetas válidas con su detalle. Con `id_torneo` trae las de toda la
+    competencia: una final devuelve también las de su torneo base."""
     # Base de la consulta
     query_str = "SELECT * FROM vw_tarjetas_detalle_torneo WHERE 1=1"
     params = {}
@@ -188,7 +191,7 @@ def get_tarjetas_filtradas(
     # Filtros dinámicos
     if id_torneo:
         query_str += " AND id_torneo = :id_torneo"
-        params["id_torneo"] = id_torneo
+        params["id_torneo"] = id_competencia(db, id_torneo)
     
     if id_equipo:
         query_str += " AND id_equipo = :id_equipo"
@@ -211,12 +214,14 @@ def get_tarjetas_acumuladas(
     id_equipo: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
+    """Tarjetas acumuladas por persona y equipo. Con `id_torneo` cuenta toda la
+    competencia: las finales suman con su torneo base."""
     query_str = "SELECT * FROM vw_tarjetas_acumuladas_torneo WHERE 1=1"
     params = {}
 
     if id_torneo:
         query_str += " AND id_torneo = :id_torneo"
-        params["id_torneo"] = id_torneo
+        params["id_torneo"] = id_competencia(db, id_torneo)
     
     if id_equipo:
         query_str += " AND id_equipo = :id_equipo"
@@ -231,12 +236,14 @@ def get_tarjetas_acumuladas(
 
 @router.get("/goleadores/{id_torneo}", response_model=List[GoleadorTorneo])
 def get_goleadores_torneo(id_torneo: int, db: Session = Depends(get_db)):
+    """Goleadores de la competencia: los goles de las finales suman con los
+    de su torneo base, y pedir una final devuelve la tabla completa."""
     query = text("""
         SELECT * FROM v_goleadores_torneo
         WHERE id_torneo = :id_torneo
         ORDER BY goles_netos_en_torneo DESC
     """)
-    result = db.execute(query, {"id_torneo": id_torneo}).mappings().all()
+    result = db.execute(query, {"id_torneo": id_competencia(db, id_torneo)}).mappings().all()
     return result
 
 

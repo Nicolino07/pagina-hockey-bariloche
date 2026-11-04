@@ -389,6 +389,15 @@ CREATE TABLE IF NOT EXISTS partido (
     id_fixture_fecha INT,
     id_fixture_playoff_ronda INT,
 
+    -- Estructura del cuadro de playoff (ver migración 0048). La llave es la
+    -- posición fija del partido en su ronda (ida y vuelta comparten llave); el
+    -- origen de cada lado es la llave de la ronda origen de la que sale ese
+    -- equipo. NULL = equipo fijo (primera ronda o bye).
+    numero_llave           SMALLINT,
+    es_vuelta              BOOLEAN NOT NULL DEFAULT FALSE,
+    origen_local_llave     SMALLINT,
+    origen_visitante_llave SMALLINT,
+
     -- Arbitraje
     id_arbitro1    INT REFERENCES persona(id_persona) ON DELETE SET NULL,
     id_arbitro2    INT REFERENCES persona(id_persona) ON DELETE SET NULL,

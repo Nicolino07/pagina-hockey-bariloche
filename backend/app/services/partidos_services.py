@@ -344,11 +344,9 @@ def crear_planilla_partido(db: Session, data, current_user):
         # =========================
         # 5️⃣ Vincular fixture si viene
         # =========================
-        # Si es un partido de playoff, avanzar el ganador a la ronda siguiente.
-        if partido.id_fixture_playoff_ronda:
-            db.flush()
-            from app.services.playoff_services import avanzar_ganador
-            avanzar_ganador(db, partido.id_partido, current_user.username)
+        # Si es un partido de playoff, recalcular el cuadro con este resultado.
+        from app.services.playoff_services import recalcular_cuadro_si_playoff
+        recalcular_cuadro_si_playoff(db, partido, current_user.username)
 
         db.commit()
         return partido
@@ -539,6 +537,9 @@ def eliminar_partido_service(db: Session, id_partido: int):
     partido = db.get(Partido, id_partido)
     if not partido:
         raise HTTPException(404, "Partido no encontrado")
+
+    from app.services.playoff_services import validar_borrado_partido_playoff
+    validar_borrado_partido_playoff(db, partido)
 
     era_terminado = partido.estado_partido == "TERMINADO"
     id_torneo = partido.id_torneo
@@ -745,6 +746,11 @@ def actualizar_planilla_partido(db: Session, id_partido: int, data, current_user
             from app.services.suspensiones_services import procesar_cumplimiento_suspensiones_partido
             procesar_cumplimiento_suspensiones_partido(db, partido, current_user)
 
+        # Una corrección puede cambiar quién avanza en el playoff. Si cambia y
+        # el cruce siguiente ya se jugó, se rechaza (409) y no se guarda nada.
+        from app.services.playoff_services import recalcular_cuadro_si_playoff
+        recalcular_cuadro_si_playoff(db, partido, current_user.username)
+
         db.commit()
         return partido
 
@@ -850,10 +856,9 @@ def otorgar_puntos_partido(
 
         db.flush()
 
-        # Si es un partido de playoff, avanzar el ganador a la ronda siguiente.
-        if partido.id_fixture_playoff_ronda:
-            from app.services.playoff_services import avanzar_ganador
-            avanzar_ganador(db, partido.id_partido, current_user.username)
+        # Si es un partido de playoff, recalcular el cuadro con este resultado.
+        from app.services.playoff_services import recalcular_cuadro_si_playoff
+        recalcular_cuadro_si_playoff(db, partido, current_user.username)
 
         # Cumplimiento de suspensiones que apuntaban a este partido
         from app.services.suspensiones_services import procesar_cumplimiento_suspensiones_partido
@@ -885,9 +890,9 @@ def deshacer_puntos_partido(db: Session, id_partido: int, current_user):
     operación los borró para que el marcador no se contara dos veces, y no
     quedó copia. Si el partido se jugó, hay que volver a cargar la planilla.
 
-    Si el partido es de playoff, intenta devolver a su placeholder el cruce de la
-    ronda siguiente. Los que ya se jugaron no se tocan: se devuelven como
-    advertencia.
+    Si el partido es de playoff, el cuadro se recalcula: el cruce siguiente
+    vuelve a su placeholder y en `advertencias` se devuelve qué cambió. Si ese
+    cruce ya se jugó, se rechaza con 409 y no se deshace nada.
     """
     partido = db.get(Partido, id_partido)
     if not partido:
@@ -901,14 +906,6 @@ def deshacer_puntos_partido(db: Session, id_partido: int, current_user):
         raise HTTPException(400, "Este partido no tiene una entrega de puntos para deshacer")
 
     try:
-        advertencias: list[str] = []
-
-        # Antes de limpiar nada: revertir el avance en la llave, que depende del
-        # resultado actual.
-        if partido.id_fixture_playoff_ronda:
-            from app.services.playoff_services import revertir_avance_ganador
-            advertencias = revertir_avance_ganador(db, partido, current_user.username)
-
         partido.goles_por_defecto_local = None
         partido.goles_por_defecto_visitante = None
         partido.motivo_puntos = None
@@ -918,6 +915,11 @@ def deshacer_puntos_partido(db: Session, id_partido: int, current_user):
         partido.actualizado_por = current_user.username
 
         db.flush()
+
+        # En playoff, la llave deja de estar definida: el cuadro vuelve a
+        # mostrar el placeholder. Si el cruce siguiente ya se jugó, se rechaza.
+        from app.services.playoff_services import recalcular_cuadro_si_playoff
+        advertencias = recalcular_cuadro_si_playoff(db, partido, current_user.username)
 
         db.execute(
             text("SELECT recalcular_tabla_posiciones(:id_torneo)"),

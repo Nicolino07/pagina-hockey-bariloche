@@ -310,8 +310,10 @@ GROUP BY
 CREATE OR REPLACE VIEW vw_tarjetas_detalle_torneo AS
 SELECT
     -- Torneo
-    tor.id_torneo,
-    tor.nombre              AS torneo,
+    -- Competencia: las tarjetas de una final cuentan con su torneo base
+    -- (son el mismo torneo con otro nombre).
+    COALESCE(tor.torneo_base_id, tor.id_torneo) AS id_torneo,
+    tb.nombre               AS torneo,
 
     -- Partido
     p.id_partido,
@@ -343,7 +345,11 @@ SELECT
     -- Flags útiles
     CASE WHEN t.tipo = 'VERDE' THEN 1 ELSE 0 END AS verdes,
     CASE WHEN t.tipo = 'AMARILLA' THEN 1 ELSE 0 END AS amarillas,
-    CASE WHEN t.tipo = 'ROJA' THEN 1 ELSE 0 END AS rojas
+    CASE WHEN t.tipo = 'ROJA' THEN 1 ELSE 0 END AS rojas,
+
+    -- Torneo real del partido (la final, si la tarjeta fue en una final)
+    tor.id_torneo           AS id_torneo_partido,
+    tor.nombre              AS torneo_partido
 
 FROM tarjeta t
 JOIN participan_partido pp
@@ -360,6 +366,8 @@ JOIN partido p
     ON p.id_partido = t.id_partido
 JOIN torneo tor
     ON tor.id_torneo = p.id_torneo
+JOIN torneo tb
+    ON tb.id_torneo = COALESCE(tor.torneo_base_id, tor.id_torneo)
 WHERE t.estado_tarjeta = 'VALIDA';
 
 -- LUEGO: Total acumuladas por torneo (depende de la vista anterior)
@@ -382,11 +390,12 @@ FROM vw_tarjetas_detalle_torneo v
 LEFT JOIN (
     SELECT
         s.id_persona,
-        s.id_torneo,
+        COALESCE(ts.torneo_base_id, s.id_torneo) AS id_torneo,
         eq.id_equipo,
         COUNT(*) FILTER (WHERE s.origen = 'AUTOMATICA_AMARILLAS') AS cumplidas_amarillas,
         COUNT(*) FILTER (WHERE s.origen = 'AUTOMATICA_ROJA')      AS cumplidas_rojas
     FROM suspension s
+    JOIN torneo ts ON ts.id_torneo = s.id_torneo
     -- Cada suspensión cuenta para el equipo con el que la persona figuró en
     -- el partido de origen (alguien puede estar en dos equipos del torneo).
     JOIN LATERAL (
@@ -401,7 +410,7 @@ LEFT JOIN (
         LIMIT 1
     ) eq ON TRUE
     WHERE s.estado_suspension = 'CUMPLIDA'
-    GROUP BY s.id_persona, s.id_torneo, eq.id_equipo
+    GROUP BY s.id_persona, COALESCE(ts.torneo_base_id, s.id_torneo), eq.id_equipo
 ) sc
     ON sc.id_persona = v.id_persona
    AND sc.id_torneo = v.id_torneo
@@ -665,19 +674,20 @@ WHERE pr.rol = 'ARBITRO'
 
 CREATE OR REPLACE VIEW v_goleadores_torneo AS
 WITH
--- Goles válidos por jugador y torneo
+-- Goles válidos por jugador y competencia: los de una final cuentan con su
+-- torneo base (son el mismo torneo con otro nombre).
 goles_por_torneo AS (
     SELECT
         p.id_persona,
         p.nombre,
         p.apellido,
         p.documento,
-        t.id_torneo,
-        t.nombre AS nombre_torneo,
-        t.categoria,
-        t.genero,
-        t.fecha_inicio,
-        t.fecha_fin,
+        tb.id_torneo,
+        tb.nombre AS nombre_torneo,
+        tb.categoria,
+        tb.genero,
+        tb.fecha_inicio,
+        tb.fecha_fin,
         c.id_club,
         c.nombre AS nombre_club,
         eq.id_equipo,
@@ -694,18 +704,19 @@ goles_por_torneo AS (
     INNER JOIN club c ON eq.id_club = c.id_club
     INNER JOIN partido pa ON g.id_partido = pa.id_partido
     INNER JOIN torneo t ON pa.id_torneo = t.id_torneo
+    INNER JOIN torneo tb ON tb.id_torneo = COALESCE(t.torneo_base_id, t.id_torneo)
     WHERE g.estado_gol = 'VALIDO'
       AND (pi.fecha_baja IS NULL OR pi.fecha_baja > pa.fecha)
       AND (t.borrado_en IS NULL)
     GROUP BY p.id_persona, p.nombre, p.apellido, p.documento,
-             t.id_torneo, t.nombre, t.categoria, t.genero, t.fecha_inicio, t.fecha_fin,
+             tb.id_torneo, tb.nombre, tb.categoria, tb.genero, tb.fecha_inicio, tb.fecha_fin,
              c.id_club, c.nombre, eq.id_equipo, eq.nombre
 ),
 -- Partidos jugados por persona en cada torneo (apariciones en participan_partido)
 partidos_jugados_torneo AS (
     SELECT
         pi.id_persona,
-        pa.id_torneo,
+        COALESCE(t.torneo_base_id, t.id_torneo) AS id_torneo,
         COUNT(DISTINCT pa.id_partido) AS partidos_jugados
     FROM participan_partido pp
     INNER JOIN plantel_integrante pi ON pp.id_plantel_integrante = pi.id_plantel_integrante
@@ -713,7 +724,7 @@ partidos_jugados_torneo AS (
     INNER JOIN torneo t ON pa.id_torneo = t.id_torneo
     WHERE t.borrado_en IS NULL
       AND pa.estado_partido = 'TERMINADO'
-    GROUP BY pi.id_persona, pa.id_torneo
+    GROUP BY pi.id_persona, COALESCE(t.torneo_base_id, t.id_torneo)
 ),
 -- Goles totales en la carrera del jugador (válidos)
 goles_carrera AS (
@@ -721,7 +732,7 @@ goles_carrera AS (
         p.id_persona,
         COUNT(g.id_gol) AS goles_totales_carrera,
         COUNT(g.id_gol) FILTER (WHERE g.es_autogol = TRUE) AS autogoles_totales_carrera,
-        COUNT(DISTINCT t.id_torneo) AS torneos_disputados
+        COUNT(DISTINCT COALESCE(t.torneo_base_id, t.id_torneo)) AS torneos_disputados
     FROM persona p
     LEFT JOIN plantel_integrante pi ON p.id_persona = pi.id_persona
     LEFT JOIN participan_partido pp ON pi.id_plantel_integrante = pp.id_plantel_integrante

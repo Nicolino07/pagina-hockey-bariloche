@@ -50,6 +50,6 @@ Dentro de Front las apis, paginas publicas y administratibas mas login.
 
 ## Comandos útiles
 - Levantar proyecto: docker compose up 
-- Levantar proyecto + cambios: docker compose up --build
+- Levantar proyecto + cambios: docker compose up --build -d
 - bajar proyecto: docker compose down
 - bajar proyecto + limpieza de contenedores: docker compose down -v

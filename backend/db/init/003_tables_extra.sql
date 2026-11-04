@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS fixture_playoff_ronda (
     orden                    INT NOT NULL,
     ida_y_vuelta             BOOLEAN NOT NULL DEFAULT FALSE,
     es_tercer_puesto         BOOLEAN NOT NULL DEFAULT FALSE,
+    -- De qué ronda salen los equipos de esta ronda; con toma_perdedor, los
+    -- perdedores en vez de los ganadores (3er puesto).
+    id_ronda_origen          INT REFERENCES fixture_playoff_ronda(id_fixture_playoff_ronda) ON DELETE SET NULL,
+    toma_perdedor            BOOLEAN NOT NULL DEFAULT FALSE,
 
     creado_en                TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     creado_por               VARCHAR(100),
@@ -114,6 +118,11 @@ ALTER TABLE partido
     ADD CONSTRAINT fk_partido_fixture_playoff_ronda
         FOREIGN KEY (id_fixture_playoff_ronda)
         REFERENCES fixture_playoff_ronda(id_fixture_playoff_ronda) ON DELETE SET NULL;
+
+-- Una llave (y su vuelta) por posición dentro de cada ronda de playoff.
+CREATE UNIQUE INDEX unq_partido_llave_playoff
+    ON partido (id_fixture_playoff_ronda, numero_llave, es_vuelta)
+    WHERE id_fixture_playoff_ronda IS NOT NULL AND numero_llave IS NOT NULL;
 
 
 CREATE TABLE noticias (

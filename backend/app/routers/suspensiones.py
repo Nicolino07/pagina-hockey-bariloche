@@ -39,7 +39,9 @@ def listar_suspensiones(
     if id_persona is not None:
         query = query.filter(SuspensionModel.id_persona == id_persona)
     if id_torneo is not None:
-        query = query.filter(SuspensionModel.id_torneo == id_torneo)
+        # Las de toda la competencia: pedir una final trae también las de su liga.
+        from app.services.competencia import torneos_de_competencia
+        query = query.filter(SuspensionModel.id_torneo.in_(torneos_de_competencia(db, id_torneo)))
     if estado_suspension is not None:
         query = query.filter(SuspensionModel.estado_suspension == estado_suspension)
     return query.order_by(SuspensionModel.creado_en.desc()).all()

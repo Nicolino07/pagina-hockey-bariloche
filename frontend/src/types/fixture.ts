@@ -16,6 +16,27 @@ export interface PlayoffRonda {
   orden: number
   ida_y_vuelta: boolean
   es_tercer_puesto?: boolean
+  /** De qué ronda salen los equipos de esta (null = equipos fijos). */
+  id_ronda_origen?: number | null
+  /** Se llena con los perdedores de la ronda origen (3er puesto). */
+  toma_perdedor?: boolean
+}
+
+/** Un lado de un cruce: sale de una llave de la ronda origen, o es un equipo fijo. */
+export interface LadoCruce {
+  origen_llave?: number | null
+  id_equipo?: number | null
+}
+
+/** Cambio de quién juega un cruce. Los lados se refieren al partido de ida. */
+export interface CruceUpdate {
+  local?: LadoCruce
+  visitante?: LadoCruce
+}
+
+/** Qué cambió en el cuadro después de una operación, en lenguaje llano. */
+export interface InformeCuadro {
+  cambios: string[]
 }
 
 export interface PlayoffPartidoPreview {
@@ -102,6 +123,13 @@ export interface FixturePartido {
   es_tercer_puesto?: boolean
   /** La ronda de playoff es ida y vuelta: los partidos van de a pares (ida, vuelta) por llave. */
   ida_y_vuelta_ronda?: boolean
+  /** Estructura del cuadro: orden de la ronda, llave y de qué llave de la ronda origen sale cada lado. */
+  orden_ronda_playoff?: number | null
+  id_ronda_origen?: number | null
+  numero_llave?: number | null
+  es_vuelta?: boolean
+  origen_local_llave?: number | null
+  origen_visitante_llave?: number | null
   creado_en: string
   creado_por: string | null
 }

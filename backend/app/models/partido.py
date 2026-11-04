@@ -5,6 +5,7 @@ from app.models.mixins import AuditFieldsMixin
 from sqlalchemy import (
     ForeignKey,
     Integer,
+    SmallInteger,
     String,
     Date,
     Time,
@@ -85,6 +86,15 @@ class Partido(Base, AuditFieldsMixin):
     id_fixture_playoff_ronda: Mapped[Optional[int]] = mapped_column(
         ForeignKey("fixture_playoff_ronda.id_fixture_playoff_ronda", ondelete="SET NULL")
     )
+
+    # Estructura del cuadro de playoff. `numero_llave` es la posición fija del
+    # partido en su ronda (en ida y vuelta, ida y vuelta comparten llave y se
+    # distinguen por `es_vuelta`). `origen_*_llave` dice de qué llave de la
+    # ronda origen sale cada lado; NULL = equipo fijo (primera ronda o bye).
+    numero_llave: Mapped[Optional[int]] = mapped_column(SmallInteger)
+    es_vuelta: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    origen_local_llave: Mapped[Optional[int]] = mapped_column(SmallInteger)
+    origen_visitante_llave: Mapped[Optional[int]] = mapped_column(SmallInteger)
 
     # Arbitraje
     id_arbitro1: Mapped[Optional[int]] = mapped_column(

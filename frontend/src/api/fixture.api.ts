@@ -12,6 +12,8 @@ import type {
   TipoAsignacion,
   TipoRondaInicial,
   DueloManual,
+  CruceUpdate,
+  InformeCuadro,
 } from "../types/fixture"
 
 // ── Público ────────────────────────────────────────────────────────────────────
@@ -98,5 +100,25 @@ export async function listarRondasPlayoff(idTorneo: number): Promise<PlayoffRond
 
 export async function crearRondaPlayoff(idTorneo: number, nombre: string, idaYVuelta: boolean): Promise<PlayoffRonda> {
   const res = await axiosAdmin.post<PlayoffRonda>(`/fixture/playoff/rondas/${idTorneo}`, { nombre, ida_y_vuelta: idaYVuelta })
+  return res.data
+}
+
+// ── Cuadro de playoff ─────────────────────────────────────────────────────────
+
+/** Recalcula el cuadro con los resultados actuales y devuelve qué cambió. */
+export async function recalcularCuadroPlayoff(idTorneo: number): Promise<InformeCuadro> {
+  const res = await axiosAdmin.post<InformeCuadro>(`/fixture/playoff/recalcular/${idTorneo}`)
+  return res.data
+}
+
+/** Cambia quién juega un cruce y recalcula el cuadro. */
+export async function editarCrucePlayoff(idPartido: number, data: CruceUpdate): Promise<InformeCuadro> {
+  const res = await axiosAdmin.put<InformeCuadro>(`/fixture/playoff/cruce/${idPartido}`, data)
+  return res.data
+}
+
+/** Agrega el partido por el 3er puesto a un cuadro que no lo tiene. */
+export async function agregarTercerPuestoPlayoff(idTorneo: number): Promise<InformeCuadro> {
+  const res = await axiosAdmin.post<InformeCuadro>(`/fixture/playoff/tercer-puesto/${idTorneo}`)
   return res.data
 }

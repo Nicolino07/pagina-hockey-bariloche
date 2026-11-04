@@ -52,6 +52,28 @@ class PlayoffRondaResponse(BaseModel):
     orden: int
     ida_y_vuelta: bool
     es_tercer_puesto: bool = False
+    # De qué ronda salen los equipos (None = equipos fijos) y si son los
+    # perdedores (3er puesto) en vez de los ganadores.
+    id_ronda_origen: Optional[int] = None
+    toma_perdedor: bool = False
 
     class Config:
         from_attributes = True
+
+
+class LadoCruce(BaseModel):
+    """Un lado de un cruce: sale de una llave de la ronda origen, o es un equipo fijo."""
+    origen_llave: Optional[int] = None
+    id_equipo: Optional[int] = None
+
+
+class CruceUpdate(BaseModel):
+    """Cambio de quién juega un cruce. Los lados se refieren al partido de ida;
+    un lado que no se manda queda como está."""
+    local: Optional[LadoCruce] = None
+    visitante: Optional[LadoCruce] = None
+
+
+class InformeCuadroResponse(BaseModel):
+    """Qué cambió en el cuadro después de una operación, en lenguaje llano."""
+    cambios: list[str]

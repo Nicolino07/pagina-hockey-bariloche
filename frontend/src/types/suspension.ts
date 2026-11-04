@@ -31,6 +31,9 @@ export interface Suspension {
   actualizado_en?: string | null
   creado_por?: string | null
   actualizado_por?: string | null
+
+  /** Torneos donde aplica una suspensión de torneo: el base y sus finales (misma competencia). */
+  ids_torneo_alcance?: number[]
 }
 
 export interface SuspensionCreatePayload {

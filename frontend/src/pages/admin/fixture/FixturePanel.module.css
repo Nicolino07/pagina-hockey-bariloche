@@ -868,3 +868,48 @@
     text-align: center;
   }
 }
+
+
+/* ── Cuadro de playoff ─────────────────────────────────────── */
+.informeCuadro {
+  background: var(--bg-card);
+  border: 1px solid var(--color-primary);
+  border-radius: 12px;
+  padding: 12px 18px;
+  margin-bottom: 20px;
+  font-size: 0.9rem;
+}
+
+.informeCuadroHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.informeCuadro ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.origenTxt {
+  font-size: 0.75rem;
+  color: var(--text-muted, #888);
+  margin-top: 2px;
+}
+
+.cruceModal {
+  max-width: 560px;
+}
+
+.cruceBody {
+  padding: 20px 25px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cruceAcciones {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}

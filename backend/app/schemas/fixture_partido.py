@@ -109,6 +109,14 @@ class FixturePartidoResponse(BaseModel):
     # La ronda de playoff se juega ida y vuelta: sus partidos van de a pares
     # (ida, vuelta) por llave, ordenados por id.
     ida_y_vuelta_ronda: bool = False
+    # Estructura del cuadro: orden de la ronda, posición de la llave y de qué
+    # llave de la ronda origen sale cada lado (None = equipo fijo).
+    orden_ronda_playoff: Optional[int] = None
+    id_ronda_origen: Optional[int] = None
+    numero_llave: Optional[int] = None
+    es_vuelta: bool = False
+    origen_local_llave: Optional[int] = None
+    origen_visitante_llave: Optional[int] = None
     creado_en: datetime
     creado_por: Optional[str]
 

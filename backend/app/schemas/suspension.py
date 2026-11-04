@@ -75,4 +75,9 @@ class SuspensionRead(SuspensionBase):
     creado_por: Optional[str] = None
     actualizado_por: Optional[str] = None
 
+    # Torneos en los que aplica una suspensión de torneo: el torneo base y sus
+    # finales (son la misma competencia). Lo completan los listados de
+    # suspensiones activas; vacío = usar `id_torneo`.
+    ids_torneo_alcance: List[int] = []
+
     model_config = ConfigDict(from_attributes=True)
