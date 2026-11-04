@@ -242,12 +242,16 @@ def get_goleadores_torneo(id_torneo: int, db: Session = Depends(get_db)):
 
 @router.get("/valla-menos-vencida/{id_torneo}", response_model=List[VallaMenosVencida])
 def get_valla_menos_vencida(id_torneo: int, db: Session = Depends(get_db)):
-    """Ranking de equipos con menos goles recibidos en el torneo."""
+    """
+    Ranking de equipos con menos goles recibidos en el torneo.
+
+    Devuelve todos los equipos que jugaron al menos un partido, sin corte:
+    con un top fijo, los últimos de la tabla desaparecían del ranking.
+    """
     query = text("""
         SELECT * FROM v_valla_menos_vencida_torneo
         WHERE id_torneo = :id_torneo
         ORDER BY goles_en_contra ASC, promedio_goles_recibidos ASC
-        LIMIT 10
     """)
     result = db.execute(query, {"id_torneo": id_torneo}).mappings().all()
     return result
