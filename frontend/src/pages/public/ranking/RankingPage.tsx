@@ -87,7 +87,10 @@ export default function RankingPage() {
   const idTorneoParam = searchParams.get("torneo")
   const tabParam = (searchParams.get("tab") as Tab) || "goleadores"
 
-  const [torneos, setTorneos] = useState<Torneo[]>([])
+  // Todos los torneos (activos e históricos, finales incluidas). Las finales no
+  // se listan: son la misma competencia que su torneo base y la API ya devuelve
+  // sus goles y tarjetas sumados al base.
+  const [todosTorneos, setTodosTorneos] = useState<Torneo[]>([])
   const [torneoSeleccionado, setTorneoSeleccionado] = useState<number | null>(
     idTorneoParam ? Number(idTorneoParam) : null
   )
@@ -108,63 +111,57 @@ export default function RankingPage() {
   const [paginaGoleadores, setPaginaGoleadores] = useState(1)
 
   const POR_PAGINA = 20
-  const [torneosHistoricos, setTorneosHistoricos] = useState<Torneo[]>([])
   const [verHistoricos, setVerHistoricos] = useState(false)
-  const [loadingHistoricos, setLoadingHistoricos] = useState(false)
 
   useEffect(() => {
-    listarTorneos()
-      .then(data => {
-        const ordenados = [...data].sort((a, b) => {
-          const catDiff = (ORDEN_CATEGORIA[a.categoria] ?? 99) - (ORDEN_CATEGORIA[b.categoria] ?? 99)
-          if (catDiff !== 0) return catDiff
-          return (a.division ?? "").localeCompare(b.division ?? "")
-        })
-        setTorneos(ordenados)
-      })
+    listarTorneos(false)
+      .then(data => setTodosTorneos(data))
       .catch(console.error)
   }, [])
 
+  // Si llega el id de una final (p. ej. desde la pestaña de playoff en
+  // Posiciones), se muestra su torneo base: es la misma competencia.
+  const idCompetencia: number | null =
+    todosTorneos.find(t => t.id_torneo === torneoSeleccionado)?.torneo_base_id ?? torneoSeleccionado
+
+  const porCategoria = (a: Torneo, b: Torneo) => {
+    const catDiff = (ORDEN_CATEGORIA[a.categoria] ?? 99) - (ORDEN_CATEGORIA[b.categoria] ?? 99)
+    if (catDiff !== 0) return catDiff
+    return (a.division ?? "").localeCompare(b.division ?? "")
+  }
+
+  // Una competencia está activa si lo está el torneo base o alguna de sus finales.
+  const competencias = todosTorneos.filter(t => !t.torneo_base_id)
+  const competenciaActiva = (base: Torneo) =>
+    base.activo || todosTorneos.some(f => f.torneo_base_id === base.id_torneo && f.activo)
+  const torneos = competencias.filter(competenciaActiva).sort(porCategoria)
+  const torneosHistoricos = competencias.filter(t => !competenciaActiva(t)).sort(porCategoria)
+
   function cargarHistoricos() {
-    if (verHistoricos) return
-    setLoadingHistoricos(true)
-    listarTorneos(false)
-      .then(todos => {
-        const activosIds = new Set(torneos.map(t => t.id_torneo))
-        const historicos = todos
-          .filter(t => !activosIds.has(t.id_torneo))
-          .sort((a, b) => {
-            const catDiff = (ORDEN_CATEGORIA[a.categoria] ?? 99) - (ORDEN_CATEGORIA[b.categoria] ?? 99)
-            if (catDiff !== 0) return catDiff
-            return (a.division ?? "").localeCompare(b.division ?? "")
-          })
-        setTorneosHistoricos(historicos)
-        setVerHistoricos(true)
-      })
-      .catch(console.error)
-      .finally(() => setLoadingHistoricos(false))
+    setVerHistoricos(true)
   }
 
   useEffect(() => {
-    if (!torneoSeleccionado) return
+    // Hasta conocer los torneos no se sabe si el id es una final que hay que
+    // llevar a su base (y la valla de una final sola no es la del torneo).
+    if (!idCompetencia || todosTorneos.length === 0) return
     setLoading(true)
     Promise.all([
-      obtenerGoleadoresTorneo(torneoSeleccionado),
-      obtenerTarjetasAcumuladas(torneoSeleccionado),
-      obtenerVallaMenosVencida(torneoSeleccionado),
+      obtenerGoleadoresTorneo(idCompetencia),
+      obtenerTarjetasAcumuladas(idCompetencia),
+      obtenerVallaMenosVencida(idCompetencia),
     ])
       .then(([g, t, v]) => { setGoleadores(g); setTarjetas(t); setValla(v); setPaginaGoleadores(1) })
       .catch(console.error)
       .finally(() => setLoading(false))
-  }, [torneoSeleccionado])
+  }, [idCompetencia, todosTorneos.length])
 
   function seleccionar(id: number) {
     setTorneoSeleccionado(id)
     setSelectorAbierto(false)
   }
 
-  const torneoActual = torneos.find(t => t.id_torneo === torneoSeleccionado)
-    ?? torneosHistoricos.find(t => t.id_torneo === torneoSeleccionado)
+  const torneoActual = competencias.find(t => t.id_torneo === idCompetencia)
 
   return (
     <div className={styles.container}>
@@ -198,7 +195,7 @@ export default function RankingPage() {
               <span>TORNEOS</span>
             </div>
             {torneos.map(t => {
-              const activo = torneoSeleccionado === t.id_torneo
+              const activo = idCompetencia === t.id_torneo
               return (
                 <button
                   key={t.id_torneo}
@@ -229,7 +226,7 @@ export default function RankingPage() {
               <>
                 <div className={styles.historicosHeader}>Históricos</div>
                 {torneosHistoricos.map(t => {
-                  const activo = torneoSeleccionado === t.id_torneo
+                  const activo = idCompetencia === t.id_torneo
                   return (
                     <button
                       key={t.id_torneo}
@@ -255,9 +252,8 @@ export default function RankingPage() {
               <button
                 className={styles.historicosBtn}
                 onClick={cargarHistoricos}
-                disabled={loadingHistoricos}
               >
-                {loadingHistoricos ? "Cargando..." : "Ver torneos históricos"}
+                Ver torneos históricos
               </button>
             )}
           </div>
@@ -265,7 +261,7 @@ export default function RankingPage() {
 
         {/* ── Columna derecha: contenido ── */}
         <div className={styles.colContenido}>
-          {!torneoSeleccionado ? (
+          {!idCompetencia ? (
             <div className={styles.placeholder}>Seleccioná un torneo para ver las estadísticas</div>
           ) : torneoActual?.categoria === "SUB_12" ? (
             <div className={styles.placeholder}>Esta categoría no registra estadísticas individuales.</div>
