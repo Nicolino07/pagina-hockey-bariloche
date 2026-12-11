@@ -1,4 +1,4 @@
-import { usePartidos } from "../../hooks/usePartidos";
+import { parseIncidencias } from "../../utils/incidencias";
 import { etiquetaMotivoPuntos } from "../../constants/enums";
 import styles from "./PartidoDetalleModal.module.css";
 
@@ -13,8 +13,6 @@ interface Props {
  * Para categoría SUB_12 solo muestra plantillas (sin goles/tarjetas).
  */
 export default function PartidoDetalleModal({ partido, onClose }: Props) {
-  const { parseIncidencias } = usePartidos();
-
   const parsePlantilla = (str: string) => {
     if (!str) return [];
     return str.split("; ").map(item => {

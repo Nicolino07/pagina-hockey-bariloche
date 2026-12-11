@@ -296,13 +296,16 @@ BEGIN
         SELECT
             it.id_equipo,
             COUNT(*) AS partidos_jugados,
-            SUM(CASE WHEN gf > gc THEN 1 ELSE 0 END) AS ganados,
-            SUM(CASE WHEN gf = gc THEN 1 ELSE 0 END) AS empatados,
-            SUM(CASE WHEN gf < gc THEN 1 ELSE 0 END) AS perdidos,
-            SUM(gf) AS goles_a_favor,
-            SUM(gc) AS goles_en_contra,
+            -- sin_puntos (migración 0045): ambos suman jugado y perdido, con 0
+            -- puntos y 0 goles. Sin la marca, el 0-0 repartiría 1 punto a cada uno.
+            SUM(CASE WHEN sin_puntos THEN 0 WHEN gf > gc THEN 1 ELSE 0 END) AS ganados,
+            SUM(CASE WHEN sin_puntos THEN 0 WHEN gf = gc THEN 1 ELSE 0 END) AS empatados,
+            SUM(CASE WHEN sin_puntos THEN 1 WHEN gf < gc THEN 1 ELSE 0 END) AS perdidos,
+            SUM(CASE WHEN sin_puntos THEN 0 ELSE gf END) AS goles_a_favor,
+            SUM(CASE WHEN sin_puntos THEN 0 ELSE gc END) AS goles_en_contra,
             SUM(
                 CASE
+                    WHEN sin_puntos THEN 0
                     WHEN gf > gc THEN 3
                     WHEN gf = gc THEN 1
                     ELSE 0
@@ -314,7 +317,8 @@ BEGIN
                 p.id_torneo,
                 p.id_inscripcion_local   AS id_inscripcion,
                 r.goles_local            AS gf,
-                r.goles_visitante        AS gc
+                r.goles_visitante        AS gc,
+                p.sin_puntos             AS sin_puntos
             FROM vw_resultado_partido r
             JOIN partido p ON p.id_partido = r.id_partido
             WHERE p.estado_partido = 'TERMINADO'
@@ -328,7 +332,8 @@ BEGIN
                 p.id_torneo,
                 p.id_inscripcion_visitante AS id_inscripcion,
                 r.goles_visitante          AS gf,
-                r.goles_local              AS gc
+                r.goles_local              AS gc,
+                p.sin_puntos               AS sin_puntos
             FROM vw_resultado_partido r
             JOIN partido p ON p.id_partido = r.id_partido
             WHERE p.estado_partido = 'TERMINADO'

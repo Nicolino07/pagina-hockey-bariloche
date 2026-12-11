@@ -208,4 +208,27 @@ CREATE INDEX ix_torneo_temporada_rol
 ON torneo (id_temporada, rol_en_temporada)
 WHERE id_temporada IS NOT NULL;
 
+-- =====================================================
+-- PENALES Y ENTREGA DE PUNTOS (migraciones 0044 y 0045)
+-- =====================================================
+CREATE INDEX IF NOT EXISTS idx_penal_definicion_partido
+    ON penal_definicion (id_partido);
+CREATE INDEX IF NOT EXISTS idx_penal_definicion_inscripcion
+    ON penal_definicion (id_inscripcion);
+CREATE INDEX IF NOT EXISTS idx_penal_definicion_participante
+    ON penal_definicion (id_participante_partido);
+CREATE INDEX IF NOT EXISTS idx_partido_motivo_puntos
+    ON partido (motivo_puntos) WHERE motivo_puntos IS NOT NULL;
+
+-- =====================================================
+-- JIT apagado (migración 0051)
+-- vw_partidos_detallados supera jit_above_cost y en producción Postgres
+-- pasaba más tiempo compilándola (0,9 s) que ejecutándola (87 ms). En una
+-- base de este tamaño el JIT nunca compensa.
+-- =====================================================
+DO $$
+BEGIN
+    EXECUTE format('ALTER DATABASE %I SET jit = off', current_database());
+END $$;
+
 COMMIT;

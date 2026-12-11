@@ -158,4 +158,16 @@ CREATE TYPE rol_torneo_temporada AS ENUM (
   'FINAL_ANUAL'   -- playoff por el campeon del anio, se siembra desde la anual
 );
 
+-- =====================================================
+-- Motivo de una entrega de puntos (walkover), migración 0045
+-- =====================================================
+CREATE TYPE tipo_motivo_puntos AS ENUM (
+  'NO_PRESENTO_LOCAL',
+  'NO_PRESENTO_VISITANTE',
+  'NO_PRESENTARON_AMBOS',
+  'DESCALIFICADO_LOCAL',
+  'DESCALIFICADO_VISITANTE',
+  'OTRO'
+);
+
 COMMIT;

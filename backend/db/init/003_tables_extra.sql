@@ -155,4 +155,31 @@ CREATE TABLE IF NOT EXISTS login_intento (
 CREATE INDEX IF NOT EXISTS ix_login_intento_ultimo_intento
     ON login_intento (ultimo_intento);
 
+-- =====================================================
+-- PENAL_DEFINICION (tanda de penales, migración 0044)
+-- Va aparte de `gol`: un penal de la tanda no suma al marcador, solo decide
+-- quién pasa de ronda. El lado se toma por inscripción, nunca por club (dos
+-- equipos del mismo club enfrentados contarían doble).
+-- =====================================================
+CREATE TABLE IF NOT EXISTS penal_definicion (
+    id_penal_definicion     INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id_partido              INTEGER NOT NULL
+        REFERENCES partido(id_partido) ON DELETE CASCADE,
+    -- El ejecutante, a través de la convocatoria de ESTE partido.
+    id_participante_partido INTEGER NOT NULL
+        REFERENCES participan_partido(id_participante_partido) ON DELETE CASCADE,
+    id_inscripcion          INTEGER NOT NULL
+        REFERENCES inscripcion_torneo(id_inscripcion) ON DELETE CASCADE,
+    -- Orden de ejecución dentro de la serie (1, 2, 3...).
+    orden                   INTEGER,
+    convertido              BOOLEAN NOT NULL DEFAULT FALSE,
+
+    creado_en               TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    actualizado_en          TIMESTAMP,
+    creado_por              VARCHAR(100),
+    actualizado_por         VARCHAR(100),
+
+    CONSTRAINT chk_penal_orden_positivo CHECK (orden IS NULL OR orden > 0)
+);
+
 COMMIT;

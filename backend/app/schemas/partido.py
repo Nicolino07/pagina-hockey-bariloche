@@ -151,6 +151,51 @@ class PartidoDesignable(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PartidoResumen(BaseModel):
+    """
+    Partido tal como se lista en la portada, en Resultados y en el panel de
+    partidos (`vw_partidos_resumen`).
+
+    Sin planteles, goles ni tarjetas: para eso está `GET /partidos/{id}`
+    (`PartidoDetalle`), que se pide al abrir un partido. El marcador es el mismo
+    que muestra el detalle; en Sub 12 son los cuartos ganados.
+    """
+    model_config = ConfigDict(from_attributes=True)
+
+    id_partido: int
+    id_torneo: int
+    estado_partido: Optional[str] = None
+    nombre_torneo: Optional[str] = None
+    categoria_torneo: Optional[str] = None
+    genero_torneo: Optional[str] = None
+    division_torneo: Optional[str] = None
+    fecha: Optional[date] = None
+    horario: Optional[time] = None
+    numero_fecha: Optional[int] = None
+
+    id_equipo_local: Optional[int] = None
+    id_equipo_visitante: Optional[int] = None
+    equipo_local_nombre: Optional[str] = None
+    equipo_visitante_nombre: Optional[str] = None
+    id_club_local: Optional[int] = None
+    id_club_visitante: Optional[int] = None
+
+    goles_local: int = 0
+    goles_visitante: int = 0
+    # Definición por penales: SIEMPRE aparte del marcador.
+    penales_local: int = 0
+    penales_visitante: int = 0
+    hubo_definicion_por_penales: bool = False
+
+    # Entrega de puntos (walkover). Solo el motivo: la descripción es interna.
+    motivo_puntos: Optional[str] = None
+    sin_puntos: bool = False
+
+    # Ronda de playoff (None en fase regular).
+    id_fixture_playoff_ronda: Optional[int] = None
+    nombre_ronda_playoff: Optional[str] = None
+
+
 class PartidoDetalle(BaseModel):
     id_partido: int
     id_torneo: int

@@ -2,13 +2,14 @@
 Servicios para la gestión del fixture (partidos programados).
 """
 import random
+from collections.abc import Iterable
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.fixture_fecha import FixtureFecha
 from app.models.fixture_playoff_ronda import FixturePlayoffRonda
 from app.models.inscripcion_torneo import InscripcionTorneo
-from app.models.partido import Partido, PartidoDetallado
+from app.models.partido import Partido, PartidoResumen
 from app.models.equipo import Equipo
 from app.models.torneo import Torneo
 from app.models.persona import Persona
@@ -20,15 +21,80 @@ from app.schemas.fixture_partido import (
 )
 
 
-def _enriquecer_partido(p: Partido, db: Session) -> dict:
+def _estado(p: Partido) -> str:
+    """Estado del partido como texto (el ORM puede devolver el enum o el string)."""
+    return str(getattr(p.estado_partido, "value", p.estado_partido))
+
+
+def _marcadores(db: Session, partidos: list[Partido]) -> dict[int, PartidoResumen]:
+    """
+    Marcador de los partidos TERMINADO de la lista en una sola consulta,
+    indexado por id_partido. Los demás no muestran marcador y no se consultan.
+
+    Los listados del fixture lo cargan antes de armar cada renglón. Antes cada
+    renglón consultaba `vw_partidos_detallados` por separado (~8 ms de
+    planificación cada vez en producción): un torneo de 56 partidos tardaba ~0,9 s.
+    El marcador de `vw_partidos_resumen` es el mismo de la detallada.
+    """
+    ids = [p.id_partido for p in partidos if _estado(p) == "TERMINADO"]
+    if not ids:
+        return {}
+    filas = db.query(PartidoResumen).filter(PartidoResumen.id_partido.in_(ids)).all()
+    return {f.id_partido: f for f in filas}
+
+
+def _precargar_relacionados(db: Session, partidos: list[Partido]) -> list[object]:
+    """
+    Trae en una consulta por tipo los equipos, torneos, fechas, rondas y
+    árbitros que `_enriquecer_partido` va a pedir con `db.get`.
+
+    El mapa de identidad de la sesión guarda referencias débiles: si nadie
+    retiene el objeto, el siguiente `db.get` vuelve a consultarlo. Por eso el
+    que llama tiene que conservar la lista devuelta mientras arma los renglones.
+    Sin esto, un torneo de 56 partidos hacía ~270 consultas.
+    """
+    def ids(valores: Iterable[int | None]) -> set[int]:
+        return {v for v in valores if v}
+
+    fechas = db.query(FixtureFecha).filter(
+        FixtureFecha.id_fixture_fecha.in_(ids(p.id_fixture_fecha for p in partidos))
+    ).all()
+    id_equipos = ids(
+        [p.id_equipo_local for p in partidos]
+        + [p.id_equipo_visitante for p in partidos]
+        + [f.id_equipo_descansa for f in fechas]
+    )
+    id_personas = ids([p.id_arbitro1 for p in partidos] + [p.id_arbitro2 for p in partidos])
+    return [
+        *fechas,
+        *db.query(Equipo).filter(Equipo.id_equipo.in_(id_equipos)).all(),
+        *db.query(Torneo).filter(Torneo.id_torneo.in_(ids(p.id_torneo for p in partidos))).all(),
+        *db.query(FixturePlayoffRonda).filter(
+            FixturePlayoffRonda.id_fixture_playoff_ronda.in_(
+                ids(p.id_fixture_playoff_ronda for p in partidos)
+            )
+        ).all(),
+        *db.query(Persona).filter(Persona.id_persona.in_(id_personas)).all(),
+    ]
+
+
+def _enriquecer_partido(
+    p: Partido,
+    db: Session,
+    marcadores: dict[int, PartidoResumen] | None = None,
+) -> dict:
     """Arma la respuesta del fixture directamente desde un `partido`.
-    Mantiene la misma forma que _enriquecer (clave id_fixture_partido = id_partido)."""
+    Mantiene la misma forma que _enriquecer (clave id_fixture_partido = id_partido).
+
+    `marcadores` (de `_marcadores`) evita una consulta por renglón en los
+    listados; sin él, el marcador se busca para este partido solo.
+    """
     el = db.get(Equipo, p.id_equipo_local) if p.id_equipo_local else None
     ev = db.get(Equipo, p.id_equipo_visitante) if p.id_equipo_visitante else None
     t = db.get(Torneo, p.id_torneo)
     ff = db.get(FixtureFecha, p.id_fixture_fecha) if p.id_fixture_fecha else None
     ronda = db.get(FixturePlayoffRonda, p.id_fixture_playoff_ronda) if p.id_fixture_playoff_ronda else None
-    estado = str(getattr(p.estado_partido, "value", p.estado_partido))
+    estado = _estado(p)
 
     data = {
         "id_fixture_partido": p.id_partido,
@@ -77,7 +143,9 @@ def _enriquecer_partido(p: Partido, db: Session) -> dict:
     }
 
     if estado == "TERMINADO":
-        detalle = db.get(PartidoDetallado, p.id_partido)
+        if marcadores is None:
+            marcadores = _marcadores(db, [p])
+        detalle = marcadores.get(p.id_partido)
         if detalle:
             data["goles_local"] = detalle.goles_local
             data["goles_visitante"] = detalle.goles_visitante
@@ -146,7 +214,9 @@ def listar_fixture_por_torneo(db: Session, id_torneo: int, solo_publicos: bool =
         Partido.fecha.asc().nulls_last(),
         Partido.horario.asc().nulls_last(),
     ).all()
-    return [_enriquecer_partido(p, db) for p in partidos]
+    marcadores = _marcadores(db, partidos)
+    relacionados = _precargar_relacionados(db, partidos)  # noqa: F841 — retiene los objetos
+    return [_enriquecer_partido(p, db, marcadores) for p in partidos]
 
 
 def listar_fixture_proximos(db: Session, id_torneo: int | None = None) -> list:
@@ -161,7 +231,9 @@ def listar_fixture_proximos(db: Session, id_torneo: int | None = None) -> list:
         Partido.fecha.asc().nulls_last(),
         Partido.horario.asc().nulls_last(),
     ).all()
-    return [_enriquecer_partido(p, db) for p in partidos]
+    marcadores = _marcadores(db, partidos)
+    relacionados = _precargar_relacionados(db, partidos)  # noqa: F841 — retiene los objetos
+    return [_enriquecer_partido(p, db, marcadores) for p in partidos]
 
 
 def actualizar_fixture_partido(

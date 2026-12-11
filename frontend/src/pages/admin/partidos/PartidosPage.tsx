@@ -2,10 +2,13 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import styles from "./PartidosPage.module.css";
 import Button from "../../../components/ui/button/Button";
-import { obtenerPartidosRecientes, obtenerDetallePartido, eliminarPartido } from "../../../api/partidos.api";
+import { obtenerPartidosRecientes, obtenerDetallePartido, eliminarPartido, obtenerTorneosConPartidos } from "../../../api/partidos.api";
 import { listarProximosPartidos } from "../../../api/fixture.api";
-import { usePartidos } from "../../../hooks/usePartidos";
+import { listarTorneos } from "../../../api/torneos.api";
+import { parseIncidencias } from "../../../utils/incidencias";
 import type { FixturePartido } from "../../../types/fixture";
+import type { PartidoResumen } from "../../../types/partido";
+import type { Torneo } from "../../../types/torneo";
 
 import { useTorneosActivos } from "../../../hooks/useTorneosActivos";
 import { useInscripcionesTorneo } from "../../../hooks/useInscripcionesTorneo";
@@ -22,13 +25,12 @@ import { mensajeDeError } from "../../../utils/errores";
  * e imprimir planillas vacías en PDF para completar en campo.
  */
 export default function PartidosPage() {
-  const [partidos, setPartidos] = useState<any[]>([]);
+  const [partidos, setPartidos] = useState<PartidoResumen[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedPartido, setSelectedPartido] = useState<any>(null);
   const [showModal, setShowModal] = useState(false);
 
   const navigate = useNavigate();
-  const { parseIncidencias } = usePartidos();
   const { user } = useAuth();
   const esSuperusuario = user?.rol === "SUPERUSUARIO";
 
@@ -94,10 +96,42 @@ export default function PartidosPage() {
   const [filtroTorneo, setFiltroTorneo] = useState<string>("");
   const [filtroFecha, setFiltroFecha] = useState<string>("");
 
-  // Carga el historial de partidos recientes al montar el componente.
+  // Torneos con partidos cargados, activos y finalizados, para el selector del
+  // historial. Antes el selector salía de los últimos 200 partidos y los
+  // torneos más viejos (ej. el Apertura) no aparecían.
+  const [torneosHistorial, setTorneosHistorial] = useState<Torneo[]>([]);
+
   useEffect(() => {
-    cargarPartidos();
+    Promise.all([listarTorneos(false), obtenerTorneosConPartidos()])
+      .then(([todos, ids]) => {
+        const conPartidos = new Set(ids);
+        setTorneosHistorial(
+          todos
+            .filter(t => conPartidos.has(t.id_torneo))
+            .sort((a, b) => (b.fecha_inicio ?? "").localeCompare(a.fecha_inicio ?? ""))
+        );
+      })
+      .catch(err => console.error("Error al cargar torneos", err))
+      .finally(() => setLoading(false));
   }, []);
+
+  // Partidos del torneo elegido: todos, sin el tope del listado global.
+  useEffect(() => {
+    if (!filtroTorneo) {
+      setPartidos([]);
+      return;
+    }
+    let vigente = true;
+    setLoading(true);
+    obtenerPartidosRecientes({ torneoId: Number(filtroTorneo) })
+      .then(data => { if (vigente) setPartidos(data); })
+      .catch(err => {
+        console.error("Error al cargar partidos", err);
+        if (vigente) setPartidos([]);
+      })
+      .finally(() => { if (vigente) setLoading(false); });
+    return () => { vigente = false; };
+  }, [filtroTorneo]);
 
   const handleEliminarPartido = async (partido: any) => {
     const confirmado = window.confirm(
@@ -110,18 +144,6 @@ export default function PartidosPage() {
       setPartidos(prev => prev.filter(p => p.id_partido !== partido.id_partido));
     } catch (error: any) {
       alert(mensajeDeError(error, "No se pudo eliminar el partido"));
-    }
-  };
-
-  /** Obtiene el historial de partidos recientes y actualiza el estado. */
-  const cargarPartidos = async () => {
-    try {
-      const data = await obtenerPartidosRecientes(); 
-      setPartidos(data);
-    } catch (err) {
-      console.error("Error al cargar partidos", err);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -305,17 +327,13 @@ export default function PartidosPage() {
         <div className={styles.filterBar}>
           <select value={filtroTorneo} onChange={e => { setFiltroTorneo(e.target.value); setFiltroFecha(""); }}>
             <option value="">— Seleccionar torneo —</option>
-            {Array.from(new Set(partidos.map(p => p.id_torneo))).map(idT => {
-              const torneo = torneos.find(t => t.id_torneo === idT);
-              const partido = partidos.find(p => p.id_torneo === idT);
-              const anio = partido ? partido.fecha.slice(0, 4) : "";
-              const cat = torneo ? torneo.categoria.replace(/_/g, " ") : "";
-              const div = torneo?.division ? ` ${torneo.division}` : "";
-              const gen = torneo ? ` · ${torneo.genero === "FEMENINO" ? "Femenino" : torneo.genero === "MASCULINO" ? "Masculino" : "Mixto"}` : "";
-              const label = torneo
-                ? `${torneo.nombre} ${anio} — ${cat}${div}${gen}`
-                : partido?.nombre_torneo ?? String(idT);
-              return <option key={idT} value={idT}>{label}</option>;
+            {torneosHistorial.map(torneo => {
+              const anio = torneo.fecha_inicio ? ` ${torneo.fecha_inicio.slice(0, 4)}` : "";
+              const cat = torneo.categoria.replace(/_/g, " ");
+              const div = torneo.division ? ` ${torneo.division}` : "";
+              const gen = ` · ${torneo.genero === "FEMENINO" ? "Femenino" : torneo.genero === "MASCULINO" ? "Masculino" : "Mixto"}`;
+              const label = `${torneo.nombre}${anio} — ${cat}${div}${gen}`;
+              return <option key={torneo.id_torneo} value={torneo.id_torneo}>{label}</option>;
             })}
           </select>
           <select value={filtroFecha} onChange={e => setFiltroFecha(e.target.value)} disabled={!filtroTorneo}>
@@ -323,7 +341,8 @@ export default function PartidosPage() {
             {Array.from(new Set(
               partidos
                 .filter(p => !filtroTorneo || p.id_torneo === Number(filtroTorneo))
-                .map(p => p.fecha.slice(0, 10))
+                .map(p => p.fecha?.slice(0, 10))
+                .filter((f): f is string => Boolean(f))
             )).sort((a, b) => b.localeCompare(a)).map(f => (
               <option key={f} value={f}>{new Date(f + "T00:00:00").toLocaleDateString()}</option>
             ))}
@@ -348,10 +367,10 @@ export default function PartidosPage() {
             <tbody>
               {partidos
                 .filter(p => p.id_torneo === Number(filtroTorneo))
-                .filter(p => !filtroFecha || p.fecha.slice(0, 10) === filtroFecha)
+                .filter(p => !filtroFecha || p.fecha?.slice(0, 10) === filtroFecha)
                 .map((partido) => (
                 <tr key={partido.id_partido}>
-                  <td>📅 {new Date(partido.fecha + "T00:00:00").toLocaleDateString()}</td>
+                  <td>📅 {partido.fecha ? new Date(partido.fecha + "T00:00:00").toLocaleDateString() : "Sin fecha"}</td>
                   <td>{partido.nombre_torneo}</td>
                   <td>
                     <div className={styles.matchupRow}>

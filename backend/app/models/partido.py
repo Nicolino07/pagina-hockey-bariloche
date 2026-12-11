@@ -298,3 +298,46 @@ class PenalesPartido(Base):
     total_penales = Column(Integer)
     lista_penales_local = Column(String)
     lista_penales_visitante = Column(String)
+
+
+class PartidoResumen(Base):
+    """
+    Vista `vw_partidos_resumen`: una fila por partido para los listados.
+
+    Lo que muestran la portada, Resultados y el panel de partidos: equipos,
+    torneo, marcador, penales y ronda. Sin planteles, goles ni tarjetas: el
+    detalle de un partido sale de `PartidoDetallado`, que se consulta por id.
+    El marcador es el mismo de la detallada (`vw_resultado_partido.marcador_*`).
+    Sólo lectura.
+    """
+    __tablename__ = 'vw_partidos_resumen'
+
+    id_partido = Column(Integer, primary_key=True)
+    id_torneo = Column(Integer)
+    estado_partido = Column(String)
+    nombre_torneo = Column(String)
+    categoria_torneo = Column(String)
+    genero_torneo = Column(String)
+    division_torneo = Column(String)
+    fecha = Column(Date)
+    horario = Column(Time)
+    numero_fecha = Column(Integer)
+
+    id_equipo_local = Column(Integer)
+    id_equipo_visitante = Column(Integer)
+    equipo_local_nombre = Column(String)
+    equipo_visitante_nombre = Column(String)
+    id_club_local = Column(Integer)
+    id_club_visitante = Column(Integer)
+
+    goles_local = Column(Integer)
+    goles_visitante = Column(Integer)
+    penales_local = Column(Integer)
+    penales_visitante = Column(Integer)
+    hubo_definicion_por_penales = Column(Boolean)
+
+    motivo_puntos = Column(String)
+    sin_puntos = Column(Boolean)
+
+    id_fixture_playoff_ronda = Column(Integer)
+    nombre_ronda_playoff = Column(String)

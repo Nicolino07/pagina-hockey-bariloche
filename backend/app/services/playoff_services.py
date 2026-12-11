@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.partido import Partido, PartidoDetallado
+from app.models.partido import Partido, PartidoResumen
 from app.models.fixture_playoff_ronda import FixturePlayoffRonda
 from app.models.inscripcion_torneo import InscripcionTorneo
 from app.models.equipo import Equipo
@@ -673,7 +673,7 @@ def _resultado_llave(
 
     goles = {e: 0 for e in equipos}
     for p in jugados:
-        detalle = db.get(PartidoDetallado, p.id_partido)
+        detalle = db.get(PartidoResumen, p.id_partido)
         if detalle is None or detalle.goles_local is None or detalle.goles_visitante is None:
             return None
         goles[p.id_equipo_local] += detalle.goles_local

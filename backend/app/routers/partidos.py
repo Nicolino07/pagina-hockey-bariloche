@@ -6,10 +6,16 @@ Rutas para la gestión de partidos del torneo.
 """
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 from app.database import get_db
 from app.dependencies.permissions import require_editor, require_superuser
-from app.schemas.partido import PartidoBase, PartidoDetalle, OtorgarPuntosRequest, DeshacerPuntosResponse
+from app.schemas.partido import (
+    PartidoBase,
+    PartidoDetalle,
+    PartidoResumen,
+    OtorgarPuntosRequest,
+    DeshacerPuntosResponse,
+)
 from app.schemas.planilla_partido import PlanillaPartidoCreate, PartidoEdicionResponse
 
 from app.services.partidos_services import (
@@ -31,21 +37,23 @@ router = APIRouter(
 )
 
 
-@router.get("/recientes", response_model=List[PartidoDetalle])
+@router.get("/recientes", response_model=List[PartidoResumen])
 def listar_partidos_recientes(
-    torneo_id: int = Query(None),
-    db: Session = Depends(get_db)
-):
+    torneo_id: Optional[int] = Query(None),
+    limit: int = Query(200, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> List[PartidoResumen]:
     """
-    Devuelve los partidos más recientes.
-    Se puede filtrar por torneo con el parámetro `torneo_id`. Acceso público.
+    Últimos partidos, del más reciente al más viejo, en versión resumen
+    (equipos, marcador, penales, ronda). Acceso público.
 
-    El `response_model` expone la definición por penales, que se calcula con
-    properties del modelo. El marcador no la incluye nunca: va en
-    `penales_local` / `penales_visitante`, aparte.
+    - Sin `torneo_id`: los últimos `limit` de todos los torneos (máx. 200).
+    - Con `torneo_id`: TODOS los partidos de ese torneo; `limit` no se aplica.
+
+    El detalle de un partido (planteles, goles, tarjetas) está en
+    `GET /partidos/{id}`. Los penales van siempre aparte del marcador.
     """
-    partidos = get_ultimos_partidos(db, torneo_id=torneo_id)
-    return partidos
+    return get_ultimos_partidos(db, torneo_id=torneo_id, limit=limit)
 
 
 @router.get("/torneos-con-partidos", response_model=List[int])

@@ -7,6 +7,7 @@ import PartidoDetalleModal from "../../../components/partidos/PartidoDetalleModa
 import BracketPlayoff from "../../../pages/public/posiciones/BracketPlayoff"
 import type { Torneo } from "../../../types/torneo"
 import type { FixturePartido } from "../../../types/fixture"
+import type { PartidoResumen } from "../../../types/partido"
 import styles from "./ResultadosPage.module.css"
 import { useSeo } from "../../../hooks/useSeo"
 
@@ -38,7 +39,7 @@ export default function ResultadosPage() {
 
   const navigate = useNavigate()
   const [torneos, setTorneos] = useState<Torneo[]>([])
-  const [partidos, setPartidos] = useState<any[]>([])
+  const [partidos, setPartidos] = useState<PartidoResumen[]>([])
   const [idsConPartidos, setIdsConPartidos] = useState<number[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingPartidos, setLoadingPartidos] = useState(false)
@@ -78,8 +79,8 @@ export default function ResultadosPage() {
     let cancelado = false
     setPartidos([])
     setLoadingPartidos(true)
-    obtenerPartidosRecientes(torneoSeleccionado)
-      .then(p => { if (!cancelado) setPartidos(p ?? []) })
+    obtenerPartidosRecientes({ torneoId: torneoSeleccionado })
+      .then(p => { if (!cancelado) setPartidos(p) })
       .catch(console.error)
       .finally(() => { if (!cancelado) setLoadingPartidos(false) })
     return () => { cancelado = true }

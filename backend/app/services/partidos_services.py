@@ -12,7 +12,7 @@ from psycopg2.errors import (
 )
 
 
-from app.models.partido import Partido, PartidoDetallado
+from app.models.partido import Partido, PartidoDetallado, PartidoResumen
 from app.models.participan_partido import ParticipanPartido
 from app.models.gol import Gol
 from app.models.tarjeta import Tarjeta
@@ -365,20 +365,32 @@ def crear_planilla_partido(db: Session, data, current_user):
 
 def get_ultimos_partidos(
     db: Session, torneo_id: int | None = None, limit: int = 200
-) -> list[PartidoDetallado]:
+) -> list[PartidoResumen]:
     """
-    Devuelve los partidos ordenados del más reciente al más viejo.
+    Devuelve los partidos ordenados del más reciente al más viejo, en versión
+    resumen (`vw_partidos_resumen`).
 
     Sin `torneo_id` se aplica `limit` (es un listado global de "últimos
     partidos"). Con `torneo_id` se devuelven TODOS los partidos del torneo:
     cortar ahí deja fechas afuera sin aviso.
+
+    Los partidos sin fecha van al final: si no, encabezan la portada. Entre
+    partidos a la misma fecha y hora desempata `id_partido`, para que el orden
+    (y qué entra en el tope) no dependa del plan de la consulta.
+
+    No usa `vw_partidos_detallados`: las listas no muestran planteles, goles ni
+    tarjetas, y armarlos para 200 partidos hacía que la portada tardara ~2 s.
     """
-    query = db.query(PartidoDetallado)
+    query = db.query(PartidoResumen)
 
     if torneo_id:
-        query = query.filter(PartidoDetallado.id_torneo == torneo_id)
+        query = query.filter(PartidoResumen.id_torneo == torneo_id)
 
-    query = query.order_by(PartidoDetallado.fecha.desc(), PartidoDetallado.horario.desc())
+    query = query.order_by(
+        PartidoResumen.fecha.desc().nulls_last(),
+        PartidoResumen.horario.desc(),
+        PartidoResumen.id_partido.desc(),
+    )
     if not torneo_id:
         query = query.limit(limit)
     return query.all()
@@ -386,7 +398,7 @@ def get_ultimos_partidos(
 
 def get_torneos_con_partidos(db: Session) -> list[int]:
     """Devuelve los IDs de los torneos que tienen al menos un partido cargado."""
-    filas = db.query(PartidoDetallado.id_torneo).distinct().all()
+    filas = db.query(PartidoResumen.id_torneo).distinct().all()
     return [f[0] for f in filas if f[0] is not None]
 
 def get_partido_by_id(db: Session, partido_id: int):

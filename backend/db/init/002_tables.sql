@@ -425,6 +425,12 @@ CREATE TABLE IF NOT EXISTS partido (
     goles_por_defecto_local     INT DEFAULT NULL,
     goles_por_defecto_visitante INT DEFAULT NULL,
 
+    -- Entrega de puntos (migración 0045): el motivo se publica, la descripción
+    -- es interna. sin_puntos = ninguno de los dos suma (no se presentaron).
+    motivo_puntos      tipo_motivo_puntos,
+    descripcion_puntos VARCHAR(500),
+    sin_puntos         BOOLEAN NOT NULL DEFAULT FALSE,
+
     -- Auditoría
     creado_en       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     actualizado_en  TIMESTAMP DEFAULT NULL,
@@ -448,6 +454,10 @@ CREATE TABLE IF NOT EXISTS partido (
     ),
     CONSTRAINT chk_goles_defecto_visitante_no_negativo CHECK (
         goles_por_defecto_visitante IS NULL OR goles_por_defecto_visitante >= 0
+    ),
+    -- sin_puntos solo tiene sentido dentro de una entrega de puntos.
+    CONSTRAINT chk_partido_sin_puntos_con_motivo CHECK (
+        NOT sin_puntos OR motivo_puntos IS NOT NULL
     )
 
 );

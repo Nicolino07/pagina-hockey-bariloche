@@ -1,28 +1,30 @@
 
 import api from "./axiosAdmin"
 import axiosPublic from "./axiosPublic";
+import type { PartidoResumen } from "../types/partido";
 
 
-/**
- * Obtiene los últimos partidos con el detalle de la vista (goles, tarjetas, autores)
- * @param {number} torneoId - Opcional: filtra por un torneo específico
- */
 /** IDs de los torneos que tienen al menos un partido cargado. */
 export const obtenerTorneosConPartidos = async (): Promise<number[]> => {
   const response = await axiosPublic.get<number[]>(`/partidos/torneos-con-partidos`);
   return response.data;
 };
 
-export const obtenerPartidosRecientes = async (torneoId?: number) => {
-  try {
-    const url = torneoId ? `/partidos/recientes?torneo_id=${torneoId}` : `/partidos/recientes`;
-    const response = await axiosPublic.get(url, {
-      withCredentials: true,
-    });
-    return response.data;
-  } catch (error) {
-    // ... error handling
-  }
+/**
+ * Últimos partidos, del más reciente al más viejo, en versión resumen
+ * (equipos, marcador, penales, ronda). El detalle con planteles, goles y
+ * tarjetas se pide aparte con `obtenerDetallePartido`.
+ * @param opciones.torneoId - Opcional: TODOS los partidos de ese torneo (sin tope).
+ * @param opciones.limit - Opcional, sin `torneoId`: cantidad máxima (hasta 200).
+ */
+export const obtenerPartidosRecientes = async (
+  opciones: { torneoId?: number; limit?: number } = {}
+): Promise<PartidoResumen[]> => {
+  const response = await axiosPublic.get<PartidoResumen[]>(`/partidos/recientes`, {
+    params: { torneo_id: opciones.torneoId, limit: opciones.limit },
+    withCredentials: true,
+  });
+  return response.data;
 };
 
 

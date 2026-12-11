@@ -43,10 +43,34 @@ Dentro de Front las apis, paginas publicas y administratibas mas login.
   fixture** (no son el modelo, que ya no existe). Funcionan bien; el nombre quedó
   histórico. Renombrarlos a algo como `FixturePartido*` → `PartidoProgramado*` sería
   más claro, pero implica tocar router + frontend. Opcional.
-- **Marcador duplicado**: la fórmula del resultado vive en `vw_resultado_partido`
-  (posiciones) y `vw_partidos_detallados` (display). Ya se desincronizaron una vez
-  (ver migración 0025). Idealmente consolidar en una sola vista canónica. Ver
-  runbook y memoria del proyecto.
+- ~~Marcador duplicado~~: resuelto en la 0051 (ver la sección de abajo).
+- **`db/init` desfasado de Alembic** (dic 2026): una base armada desde cero no
+  queda igual a una migrada. La 0051 trajo lo de la 0044 y la 0045 (penales y
+  motivo de puntos), pero siguen distintos otros objetos: `vw_jugadores_participaron_torneo`
+  (0034) falta, y difieren varias funciones y constraints. Para revisarlo: armar
+  una base desde `db/init` en un contenedor descartable y comparar `pg_dump --schema-only`.
+
+## Lecturas públicas livianas y JIT apagado (diciembre 2026)
+La portada tardaba ~2 s en producción: `vw_partidos_detallados` supera
+`jit_above_cost` y Postgres pasaba 0,9 s compilándola contra 87 ms
+ejecutándola. Migración `0051`:
+- **`jit = off` para la base** (también en `009_index.sql`). Vale para
+  conexiones nuevas: después de aplicarla, reiniciar la API.
+- **`vw_partidos_detallados` es solo para el detalle de un partido por id**
+  (y el historial de 10 de un equipo, que necesita los goles). **No usarla en
+  listados ni dentro de bucles**: planificarla cuesta ~8 ms por consulta.
+  Para listas está **`vw_partidos_resumen`** (portada, Resultados, panel de
+  partidos, fixture, playoff).
+- **Un solo marcador**: `vw_resultado_partido` cuenta los goles una vez.
+  `goles_local/visitante` → tabla de posiciones. `marcador_local/visitante` →
+  lo que se muestra: en Sub 12 es el resultado manual (cuartos ganados), que la
+  tabla ignora a propósito. La detallada y la resumen leen `marcador_*`; no
+  volver a contar goles en otra vista.
+- `/partidos/recientes` devuelve `PartidoResumen`: sin `torneo_id`, los últimos
+  `limit` (máx. 200; la portada pide 8); con `torneo_id`, todos los del torneo.
+  Orden: fecha desc (sin fecha al final), horario desc, id desc.
+- El fixture precarga marcadores y relacionados (`_marcadores`,
+  `_precargar_relacionados`): 7 consultas por listado en vez de una por renglón.
 
 ## Comandos útiles
 - Levantar proyecto: docker compose up 

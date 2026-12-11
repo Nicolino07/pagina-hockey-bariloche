@@ -8,6 +8,7 @@ import { obtenerNoticiasRecientes } from "../../../api/noticias.api";
 import { obtenerStatsGlobales } from "../../../api/estadisticas.api";
 import { listarProximosPartidos } from "../../../api/fixture.api";
 import type { FixturePartido } from "../../../types/fixture";
+import type { PartidoResumen } from "../../../types/partido";
 
 import { useSeo } from "../../../hooks/useSeo";
 /**
@@ -24,7 +25,7 @@ export default function Home() {
 
 
   const [noticias, setNoticias] = useState<any[]>([]);
-  const [partidos, setPartidos] = useState<any[]>([]);
+  const [partidos, setPartidos] = useState<PartidoResumen[]>([]);
   const [proximosPartidos, setProximosPartidos] = useState<FixturePartido[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingDetalle, setLoadingDetalle] = useState(false);
@@ -41,13 +42,14 @@ export default function Home() {
       try {
         // Usamos Promise.all para que carguen en paralelo, es más eficiente 🚀
         const [partidosData, noticiasData, statsData, proximosData] = await Promise.all([
-          obtenerPartidosRecientes(),
+          // La portada muestra los últimos 8: se piden solo esos.
+          obtenerPartidosRecientes({ limit: 8 }),
           obtenerNoticiasRecientes(),
           obtenerStatsGlobales(),
           listarProximosPartidos(),
         ]);
 
-        setPartidos(partidosData.slice(0, 8));
+        setPartidos(partidosData);
         setNoticias(noticiasData.slice(0, 3));
         setStats(statsData);
         const ahora = Date.now();
@@ -270,7 +272,9 @@ export default function Home() {
                 {/* Fila inferior: meta info */}
                 <div className={styles.ultimosMeta}>
                   <span className={styles.ultimosFecha}>
-                    {new Date(partido.fecha + "T00:00:00").toLocaleDateString("es-AR", { day: "numeric", month: "short" })}
+                    {partido.fecha
+                      ? new Date(partido.fecha + "T00:00:00").toLocaleDateString("es-AR", { day: "numeric", month: "short" })
+                      : "Sin fecha"}
                   </span>
                   <span className={styles.ultimosTorneo}>{partido.nombre_torneo}</span>
                   {partido.categoria_torneo && (

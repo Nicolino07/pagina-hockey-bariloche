@@ -53,7 +53,9 @@ ON
     vw_fixture_partidos,
     vw_tabla_posiciones,
     vw_tabla_posiciones_anual,
-    vw_suspensiones_activas
+    vw_suspensiones_activas,
+    vw_penales_partido,
+    vw_partidos_resumen
 TO hockey_app, hockey_readonly;
 
 
