@@ -14,7 +14,8 @@
 10. [Autenticación y seguridad](#autenticación-y-seguridad)
 11. [Migraciones](#migraciones)
 12. [Backups](#backups)
-13. [Deploy en producción](#deploy-en-producción)
+13. [Fotos de noticias](#fotos-de-noticias)
+14. [Deploy en producción](#deploy-en-producción)
 
 ---
 
@@ -164,6 +165,18 @@ HOST_PORT=80
 
 # CORS
 CORS_ALLOW_ORIGINS=https://hockeybariloche.com.ar
+
+# Fotos de noticias (ver "Fotos de noticias")
+# Carpeta del host con las fotos de ESTA página, fuera del repo.
+# Crearla antes del primer deploy:  mkdir -p /srv/media/hockey && touch /srv/media/hockey/.media-raiz
+MEDIA_HOST_DIR=/srv/media/hockey      # en local: ./media_local (el default)
+# Espacio para fotos de esta página, en bytes (5 GB = 5368709120).
+# Para ampliarlo: cambiar este valor y `docker compose up -d api` (restart no relee el .env).
+MEDIA_CUOTA_BYTES=5368709120
+# Opcional: purgar de la caché de Cloudflare las fotos que borra la limpieza
+# nocturna. Token con permiso "Zone > Cache Purge" solo para esta zona.
+CF_API_TOKEN=
+CF_ZONE_ID=
 ```
 
 > **Importante:** nunca subir el `.env` al repositorio. Está en `.gitignore`.
@@ -185,8 +198,11 @@ En desarrollo, Docker Compose carga automáticamente `docker-compose.yml` **y** 
 |----------|----------------------|
 | `nginx` | Usa `nginx.local.conf` en lugar de `nginx.conf` |
 | `frontend` | Expone el puerto `5173` al host |
-| `api` | Expone el puerto `8000` al host y monta la carpeta `tests/` |
-| `api` | Ejecuta `entrypoint.sh` en lugar de uvicorn directo |
+| `nginx` | Expone el proxy en el `HOST_PORT` del `.env` (8080 por defecto) |
+
+> El `docker-compose.override.yml` no está versionado: cada máquina tiene el suyo. Antes
+> esta tabla decía que el override monta `tests/` y corre `entrypoint.sh`; el override
+> actual no lo hace. Cómo correr los tests: `tests/README.md`.
 
 ```bash
 # Primera vez (construye imágenes y levanta)
@@ -700,10 +716,29 @@ Entradas de contenido publicables en el sitio.
 |---------|------|-------------|
 | `id_noticia` | INT PK | Identificador |
 | `titulo` | VARCHAR(255) | Título |
-| `imagen_url` | TEXT | URL de imagen (opcional) |
+| `imagen_url` | TEXT | Enlace a una foto de otro sitio: solo las noticias de antes de las fotos subidas |
 | `epigrafe` | VARCHAR(255) | Epígrafe/bajada (opcional) |
 | `texto` | TEXT | Cuerpo de la noticia |
-| `url_externa` | TEXT | URL de referencia externa (opcional) |
+| `url_externa` | TEXT | Nota de otro sitio o post de Instagram (opcional, solo http/https) |
+
+Sin borrado lógico (migración `0052`): borrar una noticia es definitivo y el trigger
+`trg_noticia_marca_media` marca sus fotos para borrar.
+
+**`media`**
+Fotos de noticias subidas al servidor (migración `0052`). Ver [Fotos de noticias](#fotos-de-noticias).
+
+| Columna | Tipo | Descripción |
+|---------|------|-------------|
+| `id_media` | UUID PK | Identificador; también es el nombre de los archivos |
+| `id_noticia` | INT FK | Noticia a la que pertenece. NULL = suelta (recién subida) o marcada |
+| `orden` | SMALLINT | 1..4; la 1 es la principal. NULL si no tiene noticia |
+| `ancho`, `alto` | INT | Dimensiones de la foto ya orientada |
+| `bytes_total` | BIGINT | Suma de las versiones: lo que cuenta para la cuota |
+| `variantes` | JSONB | `[{ancho, alto, bytes, ruta}]`, una por versión WebP |
+| `creado_por` | INT FK | Usuario que la subió |
+| `borrado_en` | TIMESTAMP | Marcada para borrar: no se muestra ni cuenta para la cuota; la limpieza nocturna la borra |
+
+`UNIQUE (id_noticia, orden)` es diferible, para poder reordenar en una transacción.
 
 ---
 
@@ -888,12 +923,28 @@ Nombres de ronda según cantidad de partidos: `Repechaje`, `Octavos de Final`, `
 #### Noticias (`/api/noticias`)
 | Método | Ruta | Rol mínimo |
 |--------|------|-----------|
-| GET | `/` | Público |
+| GET | `/` | Público (`?limit=`, default 5) |
 | GET | `/{id}` | Público |
-| POST | `/` | Admin |
-| PUT | `/{id}` | Admin |
-| DELETE | `/{id}` | Admin |
-| POST | `/preview-url` | Admin |
+| POST | `/` | Editor |
+| PUT | `/{id}` | Editor |
+| DELETE | `/{id}` | Editor (definitivo, con sus fotos) |
+| POST | `/preview-url` | Editor |
+
+"Editor" = EDITOR, ADMIN o SUPERUSUARIO (`require_noticias`), los mismos roles que entran
+al panel de noticias. Al crear y editar se pasan las fotos ya subidas en `fotos` (ids, hasta
+4, en orden); al editar, si `fotos` viene, la noticia queda exactamente con esas. La salida
+trae `fotos` con sus versiones (para el `srcset`) e `imagen_url` = la foto principal.
+`preview-url` lee la nota de otro sitio con `utils/descarga_segura.py` (solo direcciones
+públicas, anti-SSRF) y, si trae foto, la guarda como foto propia.
+
+#### Fotos de noticias (`/api/media`)
+| Método | Ruta | Rol mínimo |
+|--------|------|-----------|
+| POST | `/media` | Editor. Multipart, campo `archivo`, hasta 20 MB. Devuelve la foto con sus versiones |
+| GET | `/media/uso` | Editor. Espacio usado ("1,2 GB de 5 GB"), `aviso` desde el 80 % |
+| DELETE | `/media/{id}` | Editor. Descarta una foto suelta (409 si ya está en una noticia) |
+
+Los archivos no los sirve la API: los sirve nginx en `/media/...` (ver [Fotos de noticias](#fotos-de-noticias)).
 
 #### Estadísticas y vistas
 | Método | Ruta | Descripción |
@@ -956,7 +1007,7 @@ src/
 | `/admin` | Auth | Dashboard admin |
 | `/admin/partidos` | Editor+ | Gestión de planillas |
 | `/admin/fixture` | Editor+ | Gestión de fixture |
-| `/admin/noticias` | Admin+ | Gestión de noticias |
+| `/admin/noticias` | Editor+ | Gestión de noticias: alta, edición, fotos |
 | `/admin/personas` | Admin+ | Gestión de personas |
 | `/admin/equipos/:id` | Admin+ | Gestión de equipos |
 | `/admin/clubes` | Superusuario | Gestión de clubes |
@@ -1050,18 +1101,25 @@ Consultar `ALEMBIC_MANUAL.txt` en la raíz para el flujo de trabajo detallado.
 | `0013` | Mejoras de fixture: agrega `PENDIENTE` al enum `tipo_estado_partido`; columna `actualizado_por` en `fixture_partido`; columnas `actualizado_en`, `actualizado_por` e `id_equipo_descansa` en `fixture_fecha`; FK `fixture_fecha → equipo` para el equipo que descansa |
 | `0014` | Tipo de torneo: crea enum `tipo_torneo` (`LIGA`, `PLAYOFF`, `COPA`) y agrega columna `tipo` en tabla `torneo` (default `LIGA`) |
 | `0015` | Sistema de playoff: crea tabla `fixture_playoff_ronda`; agrega en `fixture_partido` las columnas `id_fixture_playoff_ronda` (FK), `placeholder_local`, `placeholder_visitante`; hace nullable `id_equipo_local` e `id_equipo_visitante`; actualiza constraint de equipos distintos para permitir NULLs |
+| `0016` – `0051` | Ver el docstring de cada archivo en `backend/alembic/versions/` |
+| `0052` | Fotos de noticias: tabla `media`, trigger `trg_noticia_marca_media` y auditoría. Borrado de noticias definitivo: elimina las que estaban borradas y quita `noticias.borrado_en` |
 
 ### Aplicar migraciones en producción (VPS)
 
 ```bash
 # 1. Subir los cambios al servidor (git pull o scp)
-# 2. Reconstruir e iniciar los contenedores
-docker compose up --build -d
+# 2. Construir las imágenes nuevas, sin reiniciar todavía
+docker compose build
 
-# 3. Aplicar migraciones pendientes
-docker compose exec api alembic upgrade head
+# 3. Aplicar migraciones pendientes ANTES de levantar la API nueva: si el
+#    código nuevo usa una tabla que todavía no existe (p. ej. `media` en la
+#    0052), la API da error hasta que se migra
+docker compose run --rm --no-deps api alembic upgrade head
 
-# 4. Verificar
+# 4. Levantar
+docker compose up -d
+
+# 5. Verificar
 docker compose exec api alembic current
 ```
 
@@ -1082,39 +1140,103 @@ docker compose exec api alembic history
 
 ## Backups
 
-Los scripts en `backups/` gestionan el backup y la restauración de la base. Generan
-archivos `.dump.gpg`: un dump binario de PostgreSQL (formato custom, `-Fc`) **cifrado con
-GPG simétrico AES-256**.
+### Cómo funciona (resumen)
 
-Ambos scripts son **idénticos en todos los proyectos** que corren en el VPS
-(`pagina-hockey-bariloche` y `pagina-AAH`). Todo lo que cambia entre proyectos y entornos
-vive en `backups/.env.<entorno>`. Al actualizar uno, copiar el mismo archivo al otro.
+La página hace **un backup diario completo a Google Drive** a la **1:00** (`backup_diario.sh`, desde el cron del VPS). Son tres pasos, en este orden:
+
+| Paso | Script | Qué hace | En Drive |
+|---|---|---|---|
+| 1. Limpieza de fotos | `scripts/limpiar_media.py --aplicar` (en el contenedor de la API) | Borra del disco las fotos de noticias borradas, las quitadas de una noticia y las subidas que nadie guardó en 24 h. Escribe el [índice](#fotos-el-índice) | — |
+| 2. Base de datos | `backup_hockey.sh` | Dump completo, verificado y **cifrado** (GPG AES-256) | `DRIVE_FOLDER` (`backups/hockey-bari`): **un archivo por día, se guardan 30 días** |
+| 3. Fotos | `backup_media.sh` | `rclone sync` de la carpeta de fotos (incremental) | `MEDIA_DRIVE_FOLDER` (`backups/fotos-hockey`): **espejo de anoche**, sin historial |
+
+- **Si un paso falla, los otros igual corren**, y al final el script sale con error nombrando qué falló. Con `KUMA_PUSH_URL`, Uptime Kuma avisa por Telegram si falló algún paso **y también si el backup no corrió** (no recibió el pulso diario).
+- **Base y fotos van juntas.** La base dice qué foto es de qué noticia; las fotos solas no alcanzan. Por eso se restauran **del mismo día**, y como el backup de fotos es siempre el de anoche, eso significa **el dump más reciente**.
+- **Borrar es definitivo.** Una noticia borrada se va con sus fotos esa misma noche, también de Drive. El backup protege contra perder el servidor, no contra un borrado hecho a propósito.
+- **Lo indispensable para no perder nunca el backup:** la passphrase de los dumps guardada **fuera del VPS** (sin ella los dumps son ilegibles) y la [prueba de restauración](#prueba-de-restauración-al-instalar-y-cada-tanto) hecha cada tanto.
+
+Los scripts de `backups/` que comparten las dos páginas del VPS (`pagina-hockey-bariloche` y `pagina-AAH`) son **idénticos**: `backup_hockey.sh`, `restore_hockey.sh`, `backup_media.sh`, `restore_media.sh` y `restore_completo.sh`. Todo lo que cambia entre páginas y entornos vive en `backups/.env.<entorno>`. Al corregir uno, copiar el mismo archivo a la otra página. `backup_diario.sh` solo difiere en el ejemplo de cron de la cabecera.
+
+### Qué hacer en cada caso
+
+| Situación | Qué hacer |
+|---|---|
+| **¿Anda el backup?** | Mirar el final de `backups/backup.log` (`tail -n 40`): cada noche debe terminar en `Backup diario completo`. Kuma avisa solo si falla |
+| **Backup a mano** (antes de una migración o un cambio grande) | `./backups/backup_diario.sh vps` (todo) o `./backups/backup_hockey.sh vps` (solo base) |
+| **Se rompieron datos** (migración, error de carga) | Restaurar **solo la base** con el dump de antes del problema ([Restaurar desde un backup](#restaurar-desde-un-backup)). Ver el aviso de abajo |
+| **Se perdieron o dañaron fotos** | Restaurar **solo las fotos** ([Fotos: restaurar](#fotos-restaurar)). La base está bien |
+| **Se perdió el VPS entero** | Ver [Desastre total](#desastre-total-se-perdió-el-vps) |
+| **Comprobar que el backup sirve** | [Prueba de restauración](#prueba-de-restauración-al-instalar-y-cada-tanto), sin tocar producción |
+| **El backup de fotos falló con «el backup borraría N archivos de Drive»** | Esa noche se iban a borrar más fotos que el tope o más de la mitad del backup, y **no se borró nada**. El log lista los primeros archivos. Si fue a propósito (se borraron muchas noticias): `MEDIA_PERMITIR_BORRADO_MASIVO=1 ./backups/backup_media.sh vps`. Si no, averiguar qué pasó **antes** de correrlo. Con pocas fotos (los primeros meses) esto salta seguido: borrar una noticia puede ser más de la mitad del backup |
+| **El backup falló por el testigo** (`no está .media-raiz`) | La carpeta de fotos no está donde se espera (disco no montado, ruta mal escrita en `.env.vps`). No crear el testigo hasta confirmar que la carpeta es la correcta |
+| **Se perdió la passphrase** | Los dumps viejos no se recuperan. Generar una nueva, guardarla fuera del VPS y hacer un backup ya. Mientras tanto, el [índice de fotos](#fotos-el-índice) es lo único que vincula fotos con noticias |
+
+> **Ojo al restaurar solo la base con un dump viejo.** Las noticias creadas después de ese dump desaparecen de la base, pero sus fotos siguen en el disco. **Esa noche la limpieza las borra** por no tener dueño, y el backup de fotos borra también su copia en Drive. `restore_hockey.sh` lo **avisa al terminar** (con `API_CONTAINER` en el `.env`), con la lista de noticias afectadas según el índice:
+>
+> ```
+> ATENCIÓN: 1 fotos de la carpeta no son de ninguna noticia de la base restaurada.
+> Según el índice de anoche, eran de:
+>   - #25 «Final del Clausura» (2026-12-12): 1 foto
+> ```
+>
+> Si el dump era el correcto, no hay nada que hacer. Si te equivocaste, restaurá el correcto **antes de la 1:00**, o comentá la línea del cron hasta resolverlo.
+
+### Desastre total (se perdió el VPS)
+
+`restore_completo.sh` hace la restauración entera desde Drive: fotos, el **último** dump (el que corresponde a las fotos de anoche) y la revisión final.
+
+1. Servidor nuevo con Docker, `rclone` (con el remoto `drive` configurado, ver [Dependencias](#dependencias-gpg-y-rclone)), `gpg` y el repo clonado en `/root/proyectos/pagina-hockey-bariloche`.
+2. Configurar `.env` (con `MEDIA_HOST_DIR=/srv/media/hockey`) y `backups/.env.vps` (con todo lo de la [tabla de configuración](#configuración-por-entorno)).
+3. Crear la carpeta de fotos y levantar los contenedores:
+   ```bash
+   mkdir -p /srv/media/hockey
+   docker compose up -d --build
+   ```
+4. Restaurar todo (pide confirmación y la passphrase de los dumps):
+   ```bash
+   ./backups/restore_completo.sh vps
+   ```
+   Al final tiene que decir *OK: todas las fotos que la base espera están en la carpeta*.
+5. Volver a poner la línea del cron ([Backup automático en el VPS](#backup-automático-en-el-vps)).
+
+Para usar un dump puntual en vez del último: `./backups/restore_completo.sh vps /ruta/al/archivo.dump.gpg`.
+
+### Base de datos: detalle
+
+`backup_hockey.sh` y `restore_hockey.sh` generan y restauran archivos `.dump.gpg`: un dump binario de PostgreSQL (formato custom, `-Fc`) **cifrado con GPG simétrico AES-256**. El cifrado existe porque los backups salen del servidor: un `.dump` en claro contiene los datos personales de jugadores y los hashes de contraseñas. Las fotos, en cambio, van sin cifrar: ya son públicas.
 
 ### Scripts disponibles
 
 | Script | Uso |
 |--------|-----|
-| `backup_hockey.sh` | Genera un backup cifrado y, en `vps`, lo sube a Google Drive |
+| `backup_diario.sh` | **El que corre el cron.** Limpieza de fotos → backup de la base → backup de fotos, y avisa a Uptime Kuma |
+| `backup_hockey.sh` | Genera un backup cifrado de la base y, en `vps`, lo sube a Google Drive |
 | `restore_hockey.sh` | Restaura la base desde un `.dump.gpg` (o un `.dump` viejo sin cifrar) |
+| `backup_media.sh` | Espeja la carpeta de fotos de noticias en Google Drive (`rclone sync`) |
+| `restore_media.sh` | Restaura las fotos desde Drive o desde una carpeta local (ej. lo bajado de la web de Drive) |
+| `restore_completo.sh` | Desastre total: fotos + el último dump de Drive + revisión, en orden |
 
-Ambos reciben un argumento de entorno (`local` o `vps`) y leen su configuración desde
-`backups/.env.<entorno>`.
+Todos reciben un argumento de entorno (`local` o `vps`) y leen su configuración desde `backups/.env.<entorno>`.
 
 ### Configuración por entorno
 
 | Variable | Obligatoria | Descripción |
 |----------|-------------|-------------|
 | `CONTAINER_NAME` | sí | Nombre del contenedor de PostgreSQL |
-| `DB_USER` | sí | Usuario de la base |
+| `DB_USER` | sí | Usuario de la base. Debe poder hacer `DROP`/`CREATE DATABASE` para restaurar |
 | `DB_NAME` | sí | Nombre de la base |
-| `BACKUP_PATH` | sí | Carpeta destino de los dumps. **Debe existir**: el script no la crea |
-| `BACKUP_PASSPHRASE` | sí | Passphrase de cifrado GPG |
+| `BACKUP_PATH` | sí (backup) | Carpeta destino de los dumps. **Ruta absoluta y debe existir**: el script no la crea |
+| `BACKUP_PASSPHRASE` | sí (backup) | Passphrase de cifrado GPG |
 | `DRIVE_REMOTE` | no (default `drive`) | Remoto de rclone. Cada cuenta de Google es un remoto distinto |
-| `DRIVE_FOLDER` | sí en `vps` | Carpeta destino en Drive. Una por proyecto |
-| `RETENTION_DAYS` | no (default `30`) | Días de retención, local y en Drive |
+| `DRIVE_FOLDER` | sí en `vps` | Carpeta de los dumps en Drive. Una por proyecto |
+| `RETENTION_DAYS` | no (default `30`) | Días de retención de los dumps, local y en Drive |
+| `API_CONTAINER` | sí (`backup_diario.sh`, `restore_completo.sh`) | Contenedor de la API, donde corre la limpieza de fotos. En `restore_hockey.sh` y `restore_media.sh` activa la revisión de fotos contra la base al terminar |
+| `MEDIA_HOST_DIR` | sí (fotos) | Carpeta de fotos en el host. La misma que `MEDIA_HOST_DIR` del `.env` del proyecto |
+| `MEDIA_DRIVE_FOLDER` | sí en `vps` | Carpeta de Drive para las fotos. Sin ella, `backup_media.sh` no sube nada. **Al lado** de la de dumps, nunca adentro |
+| `MEDIA_MAX_BORRADOS` | no (default `300`) | Tope de archivos borrados en Drive por corrida (3 por foto). Si se pasa, o si se borraría más de la mitad del backup, el sync no corre |
+| `KUMA_PUSH_URL` | no | Monitor *Push* de Uptime Kuma: recibe un pulso por noche, `down` si falló un paso |
 
-Ejemplo de `backups/.env.vps` (hockey). El usuario y la base se toman del `.env` del
-proyecto para no duplicar credenciales:
+`backups/.env.vps` de esta página. El usuario y la base se toman del `.env` del proyecto para no duplicar credenciales:
 
 ```bash
 PROJECT_PATH="/root/proyectos/pagina-hockey-bariloche"
@@ -1131,12 +1253,16 @@ DRIVE_FOLDER="backups/hockey-bari"
 RETENTION_DAYS=30
 
 BACKUP_PASSPHRASE='...'
+
+# Fotos de noticias y backup diario
+API_CONTAINER="hockey_api"
+MEDIA_HOST_DIR="/srv/media/hockey"
+MEDIA_DRIVE_FOLDER="backups/fotos-hockey"
+#MEDIA_MAX_BORRADOS=300
+#KUMA_PUSH_URL="http://localhost:3001/api/push/XXXXXXXX"
 ```
 
-El de AAH es igual cambiando `PROJECT_PATH`, `CONTAINER_NAME="aah_db"` y
-`DRIVE_FOLDER="backups/aah"`. **Cada proyecto necesita su propia `DRIVE_FOLDER`**: la
-limpieza por retención borra todo lo que haya en la carpeta configurada, así que dos
-proyectos apuntando a la misma se borran los backups entre sí.
+El de AAH usa otro remoto (`drive_AAH`, otra cuenta de Google) y sus propias carpetas. **Las carpetas de Drive no se comparten entre proyectos ni entre dumps y fotos:** la limpieza por retención borra todo lo que haya en la carpeta de dumps, y `rclone sync` deja la de fotos idéntica a la carpeta local, así que compartirlas haría que uno borre los backups del otro.
 
 Los archivos `.env.*` están en `.gitignore` y **nunca** se versionan.
 
@@ -1175,11 +1301,12 @@ openssl rand -base64 33
 ### Hacer un backup manualmente
 
 ```bash
-./backups/backup_hockey.sh local     # entorno local
-./backups/backup_hockey.sh vps       # en el VPS
+./backups/backup_diario.sh vps       # todo: limpieza, base y fotos
+./backups/backup_hockey.sh vps       # solo la base
+./backups/backup_hockey.sh local     # base, en local (necesita BACKUP_PASSPHRASE en .env.local)
 ```
 
-Salida esperada:
+Salida esperada de la base:
 
 ```
 [2026-07-23_22-40-00] Iniciando backup (vps) de 'hockey_db' en 'hockey_db'...
@@ -1195,7 +1322,7 @@ Salida esperada:
 
 El archivo generado tiene el formato `backup_<DB_NAME>_YYYY-MM-DD_HH-MM-SS.dump.gpg`.
 
-### Qué hace el script
+### Qué hace el script de la base
 
 1. Valida la configuración y que `BACKUP_PATH` exista.
 2. Genera el dump con `pg_dump -Fc` en un archivo temporal.
@@ -1220,35 +1347,50 @@ falla antes, el script termina y los backups viejos quedan intactos.
 rclone lsl drive:backups/hockey-bari
 rclone copy drive:backups/hockey-bari/backup_hockey_db_2026-07-23_01-00-01.dump.gpg /tmp/
 
-# 2. Bajar la API: si sigue arriba se reconecta y el DROP DATABASE falla
-docker compose stop api
-
-# 3. Restaurar
+# 2. Restaurar (pide la passphrase y, en vps, confirmación)
 ./backups/restore_hockey.sh vps /tmp/backup_hockey_db_2026-07-23_01-00-01.dump.gpg
-
-# 4. Levantar la API
-docker compose start api
 ```
 
+La API puede quedar levantada: el script corta las conexiones a la base justo antes del
+`DROP DATABASE`, y al terminar usa el contenedor de la API para revisar las fotos. Si
+igual fallara el `DROP` (la API se reconectó en ese instante), volver a correrlo.
+
 El script detecta por la extensión si el archivo está cifrado, así que sirve igual para los
-`.dump` viejos sin cifrar.
+`.dump` viejos sin cifrar. La passphrase **se pide por teclado** (no sale del `.env`): un
+backup se descifra con la passphrase del entorno donde **se generó**, que puede no ser el
+de destino (por ejemplo, un dump del VPS restaurado en local).
 
-> **Atención:** la restauración hace `DROP DATABASE` y vuelve a crear la base desde cero. El
-> script pide confirmación tipeando el nombre exacto de la base; cualquier otra cosa aborta
-> sin tocar nada.
+**El orden importa: valida antes de destruir.** Descifra a un temporal (borrado siempre),
+verifica el dump con `pg_restore -l` y cuenta sus tablas con datos, y **recién entonces**
+hace `DROP DATABASE`. Una passphrase equivocada o un archivo corrupto abortan con la base
+intacta. En `local` corre directo; en `vps` pide `¿Continuar? [s/N]` antes de tocar nada.
 
-Antes de destruir nada, el script descifra a un temporal y **verifica el dump con
-`pg_restore -l`**. Si la passphrase es incorrecta o el archivo está corrupto, se detiene con
-la base intacta. El temporal descifrado se borra siempre, incluso ante un fallo.
+**La configuración propia de la base se conserva.** Lo que se fijó con `ALTER DATABASE …
+SET` (el `jit = off` de la migración 0051) no viaja en el dump. El script lo lee de la base
+actual antes de borrarla y lo reaplica a la nueva (`Reaplicando configuración de la base:
+jit = off` en el log). Antes se perdía en silencio y la portada volvía a tardar segundos.
+
+**Revisión de fotos al terminar** (si `API_CONTAINER` está en el `.env`): corre
+`limpiar_media.py --al-restaurar` y avisa de las fotos que quedaron sin dueño (ver el
+aviso de [Qué hacer en cada caso](#qué-hacer-en-cada-caso)). No hace fallar la restauración.
+
+> El script trae una opción `reset` (tercer argumento, solo `local`) que pisa las
+> contraseñas con `test1234` usando `backend/db/dev_seed/reset_passwords_local.sql`. Ese
+> archivo es de AAH y acá no existe: con `reset` la base se restaura igual y el paso final
+> falla con «no se encontró …». El script es el mismo en las dos páginas, por eso la opción
+> sigue ahí.
 
 ### Backup automático en el VPS
 
-Un cron job por proyecto, ejecutando como `root`:
+Un cron job por proyecto, ejecutando como `root`. El de esta página, a la **1:00**:
 
 ```
-0  1 * * * /root/proyectos/pagina-hockey-bariloche/backups/backup_hockey.sh vps >> /root/proyectos/pagina-hockey-bariloche/backups/backup.log 2>&1
-30 3 * * * /root/proyectos/pagina-AAH/backups/backup_hockey.sh vps >> /root/proyectos/pagina-AAH/backups/backup.log 2>&1
+0  1 * * * /root/proyectos/pagina-hockey-bariloche/backups/backup_diario.sh vps >> /root/proyectos/pagina-hockey-bariloche/backups/backup.log 2>&1
+30 3 * * * /root/proyectos/pagina-AAH/backups/backup_diario.sh vps >> /root/proyectos/pagina-AAH/backups/backup.log 2>&1
 ```
+
+Hasta diciembre de 2026 la línea de esta página corría `backup_hockey.sh` (solo la base).
+Con las fotos pasa a `backup_diario.sh`, que hace la limpieza, la base y las fotos.
 
 ```bash
 crontab -l          # ver
@@ -1265,34 +1407,147 @@ incluido — no alcanza con correr el script suelto, porque el fallo puede estar
 redirect:
 
 ```bash
-bash -c 'cd / && /root/proyectos/pagina-hockey-bariloche/backups/backup_hockey.sh vps >> /root/proyectos/pagina-hockey-bariloche/backups/backup.log 2>&1'
+bash -c 'cd / && /root/proyectos/pagina-hockey-bariloche/backups/backup_diario.sh vps >> /root/proyectos/pagina-hockey-bariloche/backups/backup.log 2>&1'
 echo "exit=$?"
 ```
 
-### Dependencias
+En el log cada línea lleva el paso: `[diario]`, `[fotos]` o sin etiqueta para la base. Qué buscar:
 
-```bash
-rclone listremotes                    # un remoto por cada cuenta de Google
-rclone lsl drive:backups/hockey-bari  # backups en Drive
-gpg --version                         # si falta: apt install gnupg
+- `Backup diario completo` — la noche salió bien.
+- `Backup diario con errores: …` — nombra los pasos que fallaron (`limpieza`, `base`, `fotos`); el detalle está más arriba en el mismo log.
+- `BACKUP OBSOLETO` — no hay ningún dump de menos de 48 horas. Es la señal de que el cron dejó de correr.
+- `BACKUP_PATH no existe` — el script aborta en vez de crear la carpeta. Pasa cuando se mueve el proyecto y el `.env.vps` quedó apuntando a la ruta vieja.
+
+**Aviso por Telegram con Uptime Kuma** (ya instalado en el VPS, ver el repo `proxy-vps`):
+
+1. En Kuma: *Add New Monitor* → tipo **Push**. Nombre: «Backup Hockey Bariloche». *Heartbeat Interval*: `93600` segundos (26 h: un día más un margen).
+2. Copiar la *Push URL* que muestra y ponerla en `backups/.env.vps` como `KUMA_PUSH_URL` (sin los parámetros `?status=…`, los agrega el script).
+3. Guardar el monitor con la notificación de Telegram.
+
+Desde ahí Kuma avisa si una noche falla algún paso (`down` con el detalle) **o si no llega el pulso**: el cron dejó de correr, el VPS estaba apagado, el script se colgó.
+
+### Fotos: backup
+
+`backup_media.sh` corre `rclone sync` de la carpeta a `MEDIA_DRIVE_FOLDER`:
+
+- **Incremental:** solo sube lo nuevo.
+- **Refleja los borrados, en forma definitiva** (`--drive-use-trash=false`, sin carpeta de borrados). El backup protege contra perder el VPS, no contra borrar una noticia.
+- Las fotos van sin cifrar: ya son públicas.
+- Corre con `nice`/`ionice` para no frenar a las páginas.
+
+Tres protecciones contra borrar el backup entero por error:
+
+1. **Archivo testigo.** Si la carpeta no tiene `.media-raiz` (disco no montado, ruta mal escrita), el script no corre. Un `sync` desde una carpeta vacía borraría todo Drive.
+2. **Conteo previo de borrados.** Antes de tocar nada, el script cuenta cuántos archivos borraría el sync. Si son **más que el tope** (`MEDIA_MAX_BORRADOS`, 300 archivos ≈ 100 fotos) **o más de la mitad del backup**, no corre: no borra nada, lista los primeros archivos y falla. La regla de la mitad es la que protege un backup chico: con pocas fotos todo entra por debajo de cualquier tope fijo, y una carpeta vacía con testigo lo vaciaría. Si el borrado fue a propósito, correrlo una vez a mano con permiso explícito: `MEDIA_PERMITIR_BORRADO_MASIVO=1 ./backups/backup_media.sh vps`.
+3. **`--max-delete`** de rclone, como último resguardo. Solo no alcanza: rclone borra **hasta** el tope y recién ahí corta (verificado en AAH).
+
+### Fotos: el índice
+
+Cada noche, la limpieza escribe **`indice-fotos.csv`** en la carpeta de fotos, justo antes del backup, así que viaja a Drive con ellas. Tiene una fila por foto de cada noticia:
+
+```
+id_noticia;titulo;publicada;orden;id_foto;archivos
+25;Final del Clausura;2026-12-12;1;d14bdb82-…;2026/12/d14bdb82-…-800.webp 2026/12/d14bdb82-…-1600.webp …
 ```
 
-Si `rclone` no está configurado, seguir la
-[guía oficial de rclone con Google Drive](https://rclone.org/drive/).
+Es una **copia de lo que ya dice la base** (tabla `media`), guardada en otro lugar. Con la base no hace falta. Sirve en un caso: **se perdió el backup de la base** (lo más probable: se perdió la passphrase) **y quedaron las fotos**. Con el índice se sabe qué fotos eran de qué noticia y en qué orden.
 
-### Verificación periódica
+- Se abre con Excel o LibreOffice (separado por `;`, UTF-8).
+- No se publica en el sitio: nginx solo sirve los `.webp`.
+- Lo regenera cada limpieza con `--aplicar`. La restauración desde carpeta lo trae; si el destino ya tiene uno distinto, deja el del backup como `indice-fotos-del-backup.csv`.
 
-Un backup que nunca se restauró no es un backup. Cada tanto, y siempre después de tocar los
-scripts o la passphrase:
+### Fotos: cómo se llaman los archivos
+
+La base guarda la ruta exacta de cada archivo (tabla `media`). Una foto vuelve a verse en su noticia **solo si el archivo queda en la misma ruta y con el mismo nombre**:
+
+```
+2026/12/3f9c2a7e-5b1d-4c8e-9a0f-7d2e6b4c1a90-800.webp
+│    │  └────────────── id de la foto (UUID) ──────────────┘ └ ancho en px
+│    └ mes en que se subió
+└ año
+```
+
+- Cada foto son hasta 3 archivos con el mismo id: `-800`, `-1600` y `-2560` (menos si la original era más chica; por ejemplo `-800` y `-1000`).
+- **Los nombres son aleatorios**: no son correlativos y no dicen de qué noticia son. La foto se sube antes de que exista la noticia. **Qué foto es de qué noticia, y en qué orden, está solo en la base** (y en el índice).
+- Volver a subirlas desde el panel no las recupera: cada subida crea una foto nueva, con otro nombre, que la base no conoce.
+
+### Fotos: restaurar
+
+`restore_media.sh` acepta dos orígenes. En los dos casos **no borra nada** del destino (si un archivo ya está, se deja) y al final verifica la copia.
+
+**1. Desde Drive (lo normal).** rclone baja la carpeta directo al servidor:
 
 ```bash
-# Restaurar en una base descartable, sin tocar la de producción
+cd /root/proyectos/pagina-hockey-bariloche
+./backups/restore_media.sh vps                         # a la carpeta de la página (pide confirmación)
+./backups/restore_media.sh vps --hacia /tmp/prueba     # a otra carpeta, para probar sin tocar nada
+```
+
+**2. Desde una carpeta local** (sin rclone, o si las fotos se bajaron a mano):
+
+1. En la web de Drive, botón derecho sobre la carpeta de fotos (`backups/fotos-hockey`) → **Descargar**. Drive arma uno o varios `.zip`.
+2. Subir los `.zip` al VPS y descomprimirlos **todos en la misma carpeta**, por ejemplo `/tmp/fotos-bajadas`.
+3. Pasar la carpeta que **contiene las carpetas de los años** (`2026/`, `2027/`…). Si al descomprimir quedó una carpeta de más (`/tmp/fotos-bajadas/fotos-hockey/2026/…`), apuntar a esa:
+
+```bash
+./backups/restore_media.sh vps --desde /tmp/fotos-bajadas/fotos-hockey
+```
+
+Solo copia los archivos con la forma de nombre del sistema (y el índice); los demás se informan. Si ninguno la tiene (típicamente porque `--desde` apunta una carpeta más arriba), no copia nada y avisa. Si un archivo ya existe en el destino con otro contenido, no lo pisa y sale con error.
+
+**Después de restaurar** a la carpeta real de la página, el script compara con la base (con `API_CONTAINER` en el `.env`) e informa las fotos que la base espera y no aparecieron. Si además se restaura la base, **usar el dump del mismo día**.
+
+**Una foto borrada no se puede recuperar** (el borrado es definitivo): la noticia se vuelve a cargar con la foto original.
+
+### Prueba de restauración (al instalar y cada tanto)
+
+Un backup que nunca se restauró no es un backup. Cada tanto, y siempre después de tocar los
+scripts o la passphrase, sin tocar nada de producción:
+
+```bash
+# Fotos
+./backups/backup_media.sh vps                              # asegura un backup al día
+./backups/restore_media.sh vps --hacia /tmp/prueba-fotos   # restaura a una carpeta aparte
+rclone check /srv/media/hockey /tmp/prueba-fotos --exclude ".subiendo-*" && echo "IDÉNTICAS"
+rm -rf /tmp/prueba-fotos
+
+# Base: restaurar en una base descartable
 # (usar un .env con DB_NAME apuntando a una base de prueba)
 ./backups/restore_hockey.sh local /ruta/al/backup.dump.gpg
 ```
 
-Hacerlo con la passphrase **del gestor de contraseñas**, no copiándola del `.env`: el punto
-es detectar un error de transcripción antes de necesitarla de verdad.
+- Se compara con `rclone check` y no con `diff -r`: rclone no copia carpetas vacías, y `diff -r` las marcaría como diferencia aunque no falte ningún archivo.
+- La prueba de fotos solo dice algo si **hay fotos**: con la carpeta vacía pasa siempre.
+- Hacerla con la passphrase **del gestor de contraseñas**, no copiándola del `.env`: el punto es detectar un error de transcripción antes de necesitarla de verdad.
+
+### Dependencias: gpg y rclone
+
+```bash
+rclone listremotes                       # debe aparecer el remoto de DRIVE_REMOTE (drive)
+rclone lsl drive:backups/hockey-bari     # dumps en Drive
+rclone lsl drive:backups/fotos-hockey    # fotos en Drive
+gpg --version                            # si falta: apt install gnupg
+```
+
+Si `rclone` no está configurado, seguir la
+[guía oficial de rclone con Google Drive](https://rclone.org/drive/). Para instalarlo:
+`sudo apt install rclone` (alcanza la versión de la distribución).
+
+**Probar los scripts de fotos en local sin tocar Drive:** rclone acepta una carpeta común como "remoto" definiéndolo por variables de entorno, sin `rclone config`:
+
+```bash
+mkdir -p /tmp/drive-falso
+export RCLONE_CONFIG_PRUEBA_TYPE=local          # remoto "prueba:" = disco local
+MEDIA_HOST_DIR="$PWD/media_local" DRIVE_REMOTE=prueba MEDIA_DRIVE_FOLDER=/tmp/drive-falso/fotos \
+    ./backups/backup_media.sh local                                    # "sube" a /tmp/drive-falso/fotos
+MEDIA_HOST_DIR="$PWD/media_local" DRIVE_REMOTE=prueba MEDIA_DRIVE_FOLDER=/tmp/drive-falso/fotos \
+    ./backups/restore_media.sh local --hacia /tmp/fotos-restauradas    # "baja" a otra carpeta
+rclone check media_local /tmp/fotos-restauradas --exclude ".subiendo-*" && echo IDÉNTICAS
+```
+
+En local, la API corre como root y las carpetas que crea en `media_local` quedan a su
+nombre: restaurar **a** `media_local` falla por permisos. Antes, pasarla a tu usuario:
+`docker compose exec api chown -R "$(id -u):$(id -g)" /media`.
 
 ### Problemas conocidos
 
@@ -1323,6 +1578,115 @@ de Drive con la cuenta dueña. La carpeta `backups/hockey` quedó obsoleta al pa
 
 ---
 
+## Fotos de noticias
+
+Desde diciembre de 2026 las fotos de las noticias se suben al servidor (antes era un
+enlace a la foto de otro sitio en `imagen_url`). Es el mismo sistema que la página de AAH.
+El editor sube el original y el servidor guarda **tres versiones WebP** (800, 1600 y 2560 px
+de ancho, sin agrandar, calidad 85) sin metadatos. El original no se guarda.
+
+### Dónde viven
+
+Una carpeta por página en el disco del VPS, fuera del repo y de Docker:
+**`/srv/media/hockey/`**. Ningún deploy, `git pull` ni `docker compose down -v` la toca.
+
+```
+/srv/media/hockey/
+├── .media-raiz                  ← archivo testigo (sin él no corren la limpieza ni el backup)
+├── indice-fotos.csv             ← qué foto es de qué noticia (ver Backups → Fotos: el índice)
+└── 2026/12/<uuid>-800.webp      ← una foto = 3 archivos (o menos si es chica)
+             <uuid>-1600.webp
+             <uuid>-2560.webp
+```
+
+- El `.env` del proyecto la indica en `MEDIA_HOST_DIR`. Docker la monta en `hockey_api`
+  (lectura y escritura, en `/media`) y en `hockey_proxy` (solo lectura, en `/srv/media`).
+  En local, sin la variable, es `./media_local` (en `.gitignore`).
+- **nginx la sirve directo** en `/media/...`, sin pasar por la API, con caché de un año
+  (`immutable`): una foto nunca cambia de contenido. Solo responde a nombres con la forma
+  exacta que genera el sistema; cualquier otra cosa bajo `/media/` es 404.
+- `/api/media` es el único endpoint que acepta cuerpos de hasta 21 MB
+  (`client_max_body_size 21m`); el resto sigue en el 1 MB por defecto de nginx. NPM está en
+  25 MB (compartido entre las páginas).
+- En la base, cada foto es una fila de `media` (migración `0052`), con sus versiones y su
+  tamaño.
+- **Cuota por página:** `MEDIA_CUOTA_BYTES` (5 GB). Cada página tiene su base, así que lo
+  usado es la suma de sus fotos. Para ampliarla: cambiar el `.env` y
+  `docker compose up -d api` (`restart` no relee el `.env`).
+
+### Subida y procesamiento
+
+- `POST /api/media` (campo `archivo`, hasta 20 MB): Pillow + pillow-heif. Se valida el
+  **contenido** (JPEG, PNG, WebP o HEIC), no la extensión; se aplica la orientación EXIF,
+  se pasa a sRGB y se recodifica sin metadatos. Nombres UUID.
+- **Cola:** se procesa de a una foto por vez (`MEDIA_CONCURRENCIA`); las demás esperan hasta
+  45 s y si no, 503 «probá de nuevo». La espera tiene que entrar en los 60 s con que NPM
+  corta una respuesta.
+- **Cuota:** control rápido antes de procesar y definitivo, con el tamaño real, bajo un
+  lock de Postgres.
+- El panel sube con un timeout propio de 3 min, y la vista previa de notas externas con
+  90 s (el general de axios es 10 s).
+
+### En el panel y en el sitio
+
+- **Panel** (`/admin/noticias`, EDITOR/ADMIN/SUPERUSUARIO): hasta 4 fotos por noticia, se
+  ordenan con flechas (la primera es la principal) y se quitan. Botón **Editar**: textos y
+  fotos; las fotos quitadas se borran recién al guardar.
+- **Compartir nota externa:** la vista previa lee la nota (título, copete y foto). Si trae
+  foto, el servidor la **descarga y la guarda como foto propia** (los diarios cambian o
+  bloquean las suyas). Toda URL que pide un usuario pasa por `utils/descarga_segura.py`:
+  solo `http(s)` a direcciones públicas, también en cada redirección, con timeout y tope de
+  bytes. No usar `httpx` directo con URLs de usuarios.
+- **Instagram:** el servidor no puede leer la foto de un post (Instagram no muestra nada sin
+  login). Los posts y reels se ven **insertados** en el detalle (embed oficial,
+  `utils/instagram.ts` + `EmbedInstagram`). Con un link de Instagram no se llama a la vista
+  previa y el link se guarda aunque no se toque el botón. La miniatura es **opcional**: sin
+  foto, el home y el listado muestran el recuadro «Ver publicación de Instagram».
+- **Enlaces a otros sitios, siempre en una pestaña nueva.** El detalle de una nota externa
+  no redirige: muestra la noticia y el botón «Leer la nota completa en ‹sitio› ↗».
+- **Sitio público:** `srcset`/`sizes` con las tres versiones. Miniaturas del home y del
+  listado en 16:9, recortadas un poco hacia arriba (`object-position: 50% 30%`). En el
+  detalle, un carrusel tipo «escenario»: fondo liso, cada foto entera con su forma, el alto
+  lo da la más vertical (con tope de pantalla), pasa cada 6 s, flechas y puntos, se frena
+  con el mouse encima o navegando con teclado y no avanza solo con «reducir movimiento».
+- **Noticias viejas:** las que tienen la foto enlazada de otro sitio en `imagen_url` se
+  siguen viendo igual hasta que se les suban fotos (al guardar con fotos, el enlace se
+  limpia). Si esa foto deja de cargar, sale la imagen genérica.
+
+### Ciclo de vida y borrado
+
+1. Al subirla queda **suelta**. Al guardar la noticia, se vincula (hasta 4, en orden).
+2. Si se quita de la noticia, se descarta antes de guardar o **se borra la noticia**, queda
+   **marcada para borrar**: desaparece del sitio y libera la cuota en el momento. Borrar una
+   noticia es **definitivo** (no hay borrado lógico) y el trigger `trg_noticia_marca_media`
+   marca sus fotos.
+3. Las sueltas que nadie guardó en 24 h también se marcan.
+4. **Esa noche**, `scripts/limpiar_media.py` borra los archivos y la fila, y el backup lo
+   refleja en Drive. **Es definitivo**: no hay papelera.
+
+La limpieza también concilia disco y base: borra archivos sin fila (una subida que falló a
+mitad) e informa fotos vigentes con archivos faltantes (sale con error para que el cron
+avise). Borra las carpetas de año/mes que quedaron vacías, salvo la del mes en curso. Sin el
+testigo `.media-raiz` no corre.
+
+```bash
+docker compose exec -T api python3 scripts/limpiar_media.py            # muestra qué haría
+docker compose exec -T api python3 scripts/limpiar_media.py --aplicar  # lo hace
+```
+
+**Caché de Cloudflare:** una foto borrada puede seguir en la caché de Cloudflare. Si el
+`.env` del proyecto tiene `CF_API_TOKEN` (permiso *Cache Purge*) y `CF_ZONE_ID`, la
+limpieza purga sus URLs, con y sin `www` (el dominio sale de `SITE_URL`, el mismo del
+sitemap). Si no, queda hasta que Cloudflare la descarte (las URLs son UUID: nadie las
+adivina).
+
+### Backup y restauración
+
+Ver [Backups](#backups): el backup de fotos, el índice y la restauración están documentados
+junto con el de la base.
+
+---
+
 ## Deploy en producción
 
 ### Requisitos del servidor
@@ -1336,18 +1700,22 @@ de Drive con la cuenta dueña. La carpeta `backups/hockey` quedó obsoleta al pa
 1. Clonar el repositorio en el servidor.
 2. Crear el archivo `.env` con valores de producción (ver sección [Configuración del entorno](#configuración-del-entorno)).
 3. Asegurarse de que `COOKIE_SECURE=True`, `ENVIRONMENT=production`, `ENABLE_SWAGGER=False`.
-4. Levantar:
+4. Crear la carpeta de fotos con su testigo y poner `MEDIA_HOST_DIR=/srv/media/hockey` en el `.env`:
+   ```bash
+   mkdir -p /srv/media/hockey && touch /srv/media/hockey/.media-raiz
+   ```
+5. Levantar:
    ```bash
    docker compose up --build -d
    ```
-5. Verificar que los contenedores corren:
+6. Verificar que los contenedores corren:
    ```bash
    docker compose ps
    ```
 
 ### Nginx
 
-El archivo `nginx.conf` configura el proxy para producción con el dominio `hockeybariloche.com.ar`. Para desarrollo local se usa `nginx.local.conf`.
+El archivo `nginx.conf` configura el proxy para producción con el dominio `hockeybariloche.com.ar`. Para desarrollo local se usa `nginx.local.conf` (versionado: los cambios de rutas van en los dos). Además del frontend y la API, sirve las fotos de noticias en `/media/` y acepta subidas de hasta 21 MB solo en `/api/media` (ver [Fotos de noticias](#fotos-de-noticias)).
 
 ### Variables de entorno críticas para producción
 
@@ -1360,6 +1728,8 @@ El archivo `nginx.conf` configura el proxy para producción con el dominio `hock
 | `POSTGRES_PASSWORD` | Contraseña fuerte |
 | `FRONTEND_URL` | URL pública del sitio |
 | `CORS_ALLOW_ORIGINS` | URL pública del sitio |
+| `MEDIA_HOST_DIR` | `/srv/media/hockey` (sin esto las fotos quedarían en `./media_local`, dentro del repo) |
+| `MEDIA_CUOTA_BYTES` | `5368709120` (5 GB) |
 
 ---
 
