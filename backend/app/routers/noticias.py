@@ -1,21 +1,33 @@
 """
 Rutas para la gestión de noticias del sitio.
 - Lectura: acceso público.
-- Creación y actualización: rol ADMIN o superior.
-- Eliminación: definitiva (con sus fotos), rol ADMIN o superior.
+- Creación, edición, vista previa de notas externas y eliminación: roles que
+  gestionan noticias (EDITOR, ADMIN, SUPERUSUARIO; ver `require_noticias`).
+- Eliminación: definitiva, con sus fotos.
+- Las fotos se suben aparte (routers/media.py) y se pasan por id.
 """
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
 from typing import List, Optional
-from datetime import datetime
-import httpx
-from bs4 import BeautifulSoup
-from pydantic import BaseModel
+from urllib.parse import urljoin
 
+from bs4 import BeautifulSoup
+from fastapi import APIRouter, Depends, status
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.exceptions import (
+    AppError,
+    FormatoNoSoportadoError,
+    ImagenInvalidaError,
+    ValidationError,
+)
 from app.database import get_db
-from app.models.noticia import Noticia
+from app.dependencies.permissions import require_noticias
+from app.models.usuario import Usuario
+from app.schemas.media import FotoOut
 from app.schemas.noticia import NoticiaCreate, NoticiaOut, NoticiaUpdate, PreviewUrlOut
-from app.dependencies.permissions import require_admin
+from app.services import media_services, noticias_services
+from app.utils.descarga_segura import DescargaNoPermitidaError, descargar
 
 router = APIRouter(prefix="/noticias", tags=["Noticias"])
 
@@ -23,123 +35,130 @@ router = APIRouter(prefix="/noticias", tags=["Noticias"])
 
 @router.get("/", response_model=List[NoticiaOut])
 def obtener_noticias_publicas(limit: int = 5, db: Session = Depends(get_db)):
-    """
-    Obtiene las últimas noticias para el Home.
-    """
-    noticias = db.query(Noticia)\
-        .order_by(Noticia.creado_en.desc())\
-        .limit(limit)\
-        .all()
-    return noticias
+    """Obtiene las últimas noticias para el Home y el listado."""
+    return noticias_services.listar_noticias_publicas(db, limit)
+
 
 @router.get("/{id_noticia}", response_model=NoticiaOut)
 def obtener_detalle_noticia(id_noticia: int, db: Session = Depends(get_db)):
-    """ Obtiene una noticia específica por su ID """
-    noticia = db.get(Noticia, id_noticia)
-    if not noticia:
-        raise HTTPException(status_code=404, detail="Noticia no encontrada")
-    return noticia
+    """Obtiene una noticia específica por su ID."""
+    return noticias_services.obtener_noticia(db, id_noticia)
 
 
-# --- PREVIEW DE URL EXTERNA ---
+# --- VISTA PREVIA DE UNA NOTA EXTERNA ---
 
 class PreviewUrlRequest(BaseModel):
     url: str
 
+
+# Tope para la página HTML de la nota (las imágenes tienen el suyo).
+MAX_BYTES_PAGINA = 5 * 1024 * 1024
+
+
+def _imagen_de_la_pagina(soup: BeautifulSoup, url_pagina: str) -> Optional[str]:
+    """La foto de la nota: la de Open Graph o, si no hay, la primera imagen grande."""
+    for propiedad in ("og:image:secure_url", "og:image", "twitter:image"):
+        etiqueta = soup.find("meta", property=propiedad) or soup.find("meta", attrs={"name": propiedad})
+        if etiqueta and etiqueta.get("content"):
+            return urljoin(url_pagina, str(etiqueta["content"]).strip())
+    for img in soup.find_all("img", src=True):
+        src = str(img["src"])
+        if any(ext in src.lower() for ext in (".jpg", ".jpeg", ".png", ".webp")):
+            return urljoin(url_pagina, src)
+    return None
+
+
+# 🔐 EDITOR / ADMIN / SUPERUSUARIO
 @router.post("/preview-url", response_model=PreviewUrlOut)
-async def preview_url_externa(body: PreviewUrlRequest, current_user=Depends(require_admin)):
+def preview_url_externa(
+    body: PreviewUrlRequest,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_noticias),
+):
     """
-    Extrae metadatos Open Graph (título, imagen, descripción) de una URL externa.
-    Útil para previsualizar noticias de diarios antes de publicarlas.
+    Lee la nota de otro sitio (título, descripción y foto) para compartirla.
+
+    La URL la elige el usuario, así que se descarga con `descarga_segura`
+    (solo sitios públicos, también en cada redirección, con timeout y tope).
+
+    Si la nota trae foto, se descarga y se guarda como una foto subida más
+    (mismo procesamiento y misma cuota), en vez de enlazar la del otro sitio:
+    los diarios las cambian o bloquean, y las de Instagram y Facebook vencen.
+    Si no trae foto, o no se puede usar, `aviso_foto` explica por qué y el
+    editor la sube a mano.
     """
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36"
-        )
-    }
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=10) as client:
-            response = await client.get(body.url, headers=headers)
-            response.raise_for_status()
-    except Exception:
-        raise HTTPException(status_code=422, detail="No se pudo acceder a la URL proporcionada.")
+        pagina = descargar(body.url.strip(), MAX_BYTES_PAGINA)
+    except DescargaNoPermitidaError as error:
+        raise ValidationError(str(error))
 
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = BeautifulSoup(pagina.contenido, "html.parser")
 
-    def og(prop: str) -> Optional[str]:
-        tag = soup.find("meta", property=f"og:{prop}")
-        if tag and tag.get("content"):
-            return str(tag["content"]).strip()
-        tag = soup.find("meta", attrs={"name": f"og:{prop}"})
-        if tag and tag.get("content"):
-            return str(tag["content"]).strip()
+    def meta(propiedad: str) -> Optional[str]:
+        etiqueta = soup.find("meta", property=propiedad) or soup.find("meta", attrs={"name": propiedad})
+        if etiqueta and etiqueta.get("content"):
+            return str(etiqueta["content"]).strip()
         return None
 
-    titulo = og("title") or (soup.title.string.strip() if soup.title else None)
-    imagen_url = og("image")
-    descripcion = og("description")
+    titulo = meta("og:title") or (soup.title.string.strip() if soup.title and soup.title.string else None)
+    descripcion = meta("og:description") or meta("description")
 
-    if not imagen_url:
-        # fallback: primera imagen grande de la página
-        for img in soup.find_all("img", src=True):
-            src = str(img["src"])
-            if src.startswith("http") and any(ext in src.lower() for ext in [".jpg", ".jpeg", ".png", ".webp"]):
-                imagen_url = src
-                break
+    foto = None
+    aviso_foto = None
+    url_imagen = _imagen_de_la_pagina(soup, pagina.url_final)
+    if not url_imagen:
+        aviso_foto = "La nota no trae foto: subila a mano."
+    else:
+        try:
+            imagen = descargar(url_imagen, settings.media_max_subida_bytes)
+            foto = FotoOut.model_validate(media_services.subir_foto(db, imagen.contenido, current_user))
+        except DescargaNoPermitidaError:
+            aviso_foto = "No se pudo descargar la foto de la nota: subila a mano."
+        except (FormatoNoSoportadoError, ImagenInvalidaError):
+            aviso_foto = "La foto de la nota no se pudo usar: subila a mano."
+        except AppError as error:
+            # Sin espacio, cola ocupada: el motivo tal cual.
+            aviso_foto = error.message
 
-    return PreviewUrlOut(titulo=titulo, imagen_url=imagen_url, descripcion=descripcion)
+    return PreviewUrlOut(titulo=titulo, descripcion=descripcion, foto=foto, aviso_foto=aviso_foto)
 
 
 # --- RUTAS ADMINISTRATIVAS ---
-# 🔐 SUPERUSUARIO / ADMIN
+
+# 🔐 EDITOR / ADMIN / SUPERUSUARIO
 @router.post("/", response_model=NoticiaOut, status_code=status.HTTP_201_CREATED)
-def crear_nueva_noticia(noticia: NoticiaCreate, db: Session = Depends(get_db),
-                         current_user = Depends(require_admin)):
-    """ Crea una noticia desde el panel de administración """
-    nueva_noticia = Noticia(**noticia.model_dump())
-    db.add(nueva_noticia)
-    db.commit()
-    db.refresh(nueva_noticia)
-    return nueva_noticia
+def crear_nueva_noticia(
+    noticia: NoticiaCreate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_noticias),
+):
+    """Crea una noticia desde el panel, con sus fotos ya subidas."""
+    return noticias_services.crear_noticia(db, noticia)
 
-# 🔐 SUPERUSUARIO / ADMIN
+
+# 🔐 EDITOR / ADMIN / SUPERUSUARIO
 @router.put("/{id_noticia}", response_model=NoticiaOut)
-def actualizar_noticia(
+def actualizar_una_noticia(
     id_noticia: int,
-    noticia_update: NoticiaUpdate, 
-    db: Session = Depends(get_db), 
-    current_user=Depends(require_admin)):
-    """ Actualiza una noticia existente """
-    query = db.query(Noticia).filter(Noticia.id_noticia == id_noticia)
-    noticia_db = query.first()
+    noticia_update: NoticiaUpdate,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_noticias),
+):
+    """Actualiza una noticia existente (textos y, si vienen, sus fotos)."""
+    return noticias_services.actualizar_noticia(db, id_noticia, noticia_update)
 
-    if not noticia_db:
-        raise HTTPException(status_code=404, detail="Noticia no existe")
-    
-    # Actualizamos solo los campos enviados
-    update_data = noticia_update.model_dump(exclude_unset=True)
-    update_data["actualizado_en"] = datetime.now()
-    
-    query.update(update_data)
-    db.commit()
-    db.refresh(noticia_db)
-    return noticia_db
 
-# 🔐 SUPERUSUARIO / ADMIN
+# 🔐 EDITOR / ADMIN / SUPERUSUARIO
 @router.delete("/{id_noticia}", status_code=status.HTTP_204_NO_CONTENT)
-def eliminar_noticia(id_noticia: int, db: Session = Depends(get_db), current_user=Depends(require_admin)):
+def eliminar_noticia(
+    id_noticia: int,
+    db: Session = Depends(get_db),
+    current_user: Usuario = Depends(require_noticias),
+):
     """
     Elimina la noticia en forma definitiva. Sus fotos quedan marcadas para
     borrar (trigger trg_noticia_marca_media) y la limpieza nocturna borra los
     archivos.
     """
-    noticia = db.get(Noticia, id_noticia)
-
-    if not noticia:
-        raise HTTPException(status_code=404, detail="Noticia no encontrada")
-
-    db.delete(noticia)
-    db.commit()
+    noticias_services.eliminar_noticia(db, id_noticia)
     return None

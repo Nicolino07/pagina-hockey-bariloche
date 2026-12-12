@@ -6,7 +6,8 @@ alembic==1.12.1
 python-dotenv==1.0.0
 pydantic==2.5.0
 pydantic-settings==2.1.0   
-python-multipart==0.0.6
+# 0.0.6 tenía CVE-2024-24762 y CVE-2024-53981 (DoS al parsear multipart).
+python-multipart==0.0.20
 slowapi==0.1.9
 passlib[bcrypt]==1.7.4
 python-jose[cryptography]==3.3.0
@@ -18,6 +19,11 @@ email-validator
 resend
 
 beautifulsoup4==4.12.3
+
+# Fotos de noticias: validar, rotar según EXIF y generar las versiones WebP.
+# pillow-heif agrega la lectura de HEIC (fotos de iPhone).
+Pillow==11.1.0
+pillow-heif==0.21.0
 
 # Testing
 pytest==7.4.3

@@ -27,6 +27,10 @@ services:
       - db
     volumes:
       - ./backend:/app
+      # Fotos de noticias: carpeta del host, fuera del repo y de Docker, así
+      # ningún deploy ni `docker compose down -v` las toca. En el VPS
+      # MEDIA_HOST_DIR=/srv/media/hockey; en local, ./media_local.
+      - ${MEDIA_HOST_DIR:-./media_local}:/media
     networks:
       - hockey-network
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000

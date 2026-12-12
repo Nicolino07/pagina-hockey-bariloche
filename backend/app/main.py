@@ -82,6 +82,7 @@ from app.routers import (
     vistas_router as vistas,
     fichajes_router as fichajes,
     noticias_router as noticias,
+    media_router as media,
     estadisticas_router as estadisticas,
     goles_router as goles,
     tarjetas_router as tarjetas,
@@ -109,6 +110,7 @@ app.include_router(partido, prefix=API_PREFIX)
 app.include_router(vistas, prefix=API_PREFIX)
 app.include_router(fichajes, prefix=API_PREFIX)
 app.include_router(noticias, prefix=API_PREFIX)
+app.include_router(media, prefix=API_PREFIX)
 app.include_router(estadisticas, prefix=API_PREFIX)
 app.include_router(goles, prefix=API_PREFIX)
 app.include_router(tarjetas, prefix=API_PREFIX)

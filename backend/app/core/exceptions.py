@@ -78,3 +78,37 @@ class ConfirmacionRequeridaError(AppError):
     status_code = 409
     code = "CONFIRMACION_REQUERIDA"
     message = "La operación requiere confirmación explícita"
+
+
+# =========================
+# Fotos de noticias
+# =========================
+
+class ArchivoMuyGrandeError(AppError):
+    status_code = 413
+    code = "ARCHIVO_MUY_GRANDE"
+    message = "El archivo es demasiado grande."
+
+
+class FormatoNoSoportadoError(AppError):
+    status_code = 415
+    code = "FORMATO_NO_SOPORTADO"
+    message = "Formato no soportado. Subí una foto JPG, PNG, WebP o HEIC."
+
+
+class ImagenInvalidaError(AppError):
+    status_code = 422
+    code = "IMAGEN_INVALIDA"
+    message = "El archivo no es una imagen válida."
+
+
+class CuotaExcedidaError(AppError):
+    status_code = 409
+    code = "CUOTA_EXCEDIDA"
+    message = "No queda espacio para fotos en esta página."
+
+
+class ColaOcupadaError(AppError):
+    status_code = 503
+    code = "COLA_OCUPADA"
+    message = "Hay muchas fotos procesándose en este momento. Probá de nuevo en unos segundos."

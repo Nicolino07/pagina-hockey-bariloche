@@ -32,6 +32,10 @@ require_editor = require_roles(
     TipoUsuario.SUPERUSUARIO,
 )
 
+# Noticias y sus fotos (crear, editar, borrar, subir fotos, vista previa de
+# notas externas): los mismos roles que entran al panel de noticias.
+require_noticias = require_editor
+
 require_lector = require_roles(
     TipoUsuario.LECTOR,
     TipoUsuario.EDITOR,

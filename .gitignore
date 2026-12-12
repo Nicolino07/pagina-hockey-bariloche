@@ -73,6 +73,9 @@ backups/*.tar
 backups/*.log
 backups/.env.*
 
+# Fotos de noticias en desarrollo local (en el VPS viven en /srv/media/hockey).
+media_local/
+
 # =====================
 # Documentos
 # =====================

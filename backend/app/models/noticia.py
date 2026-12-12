@@ -1,4 +1,5 @@
 from sqlalchemy import Column, Integer, String, Text, TIMESTAMP, func
+from sqlalchemy.orm import relationship
 from app.models.base import Base
 
 
@@ -25,3 +26,8 @@ class Noticia(Base):
     actualizado_en = Column(TIMESTAMP, onupdate=func.now(), nullable=True)
     creado_por = Column(String(100), nullable=True)
     actualizado_por = Column(String(100), nullable=True)
+
+    # Fotos subidas, en orden (la 1 es la principal). Se cambian solo con
+    # `media_services.vincular_fotos`. Las marcadas para borrar ya no tienen
+    # id_noticia, así que nunca aparecen acá.
+    fotos = relationship("Media", order_by="Media.orden", lazy="selectin", viewonly=True)

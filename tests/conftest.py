@@ -4,19 +4,30 @@ Usa la base de datos PostgreSQL real del contenedor.
 Cada test corre dentro de una transacción que se deshace al terminar (rollback),
 por lo que los datos no persisten entre tests ni afectan la DB real.
 """
-import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+import os
 
-from app.main import app
+import pytest
+
+# Base descartable: si se pasa TEST_DATABASE_URL, la app y los tests usan esa
+# base en vez de la de desarrollo. `app.database` lee DATABASE_URL al
+# importarse, así que hay que pisarla antes de importar la app. Los tests de
+# fotos (test_media.py) solo corren así. Ver tests/README.md.
+_TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+if _TEST_DATABASE_URL:
+    os.environ["DATABASE_URL"] = _TEST_DATABASE_URL
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import sessionmaker  # noqa: E402
+
+from app.main import app  # noqa: E402
 from app.database import get_db
 from app.models.usuario import Usuario
 from app.models.enums import TipoUsuario
 from app.dependencies.permissions import require_superuser, require_admin, require_editor
 
 # ─── Conexión a PostgreSQL del contenedor ────────────────────────────────────
-TEST_DB_URL = "postgresql://hockey_user:hockey1234@db:5432/hockey_db"
+TEST_DB_URL = _TEST_DATABASE_URL or "postgresql://hockey_user:hockey1234@db:5432/hockey_db"
 
 engine = create_engine(TEST_DB_URL, future=True, pool_pre_ping=True)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

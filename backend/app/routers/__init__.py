@@ -7,6 +7,7 @@ from .partidos import router as partidos_router
 from .vistas import router as vistas_router
 from .fichajes import router as fichajes_router
 from .noticias import router as noticias_router
+from .media import router as media_router
 from .estadisticas import router as estadisticas_router
 from .goles import router as goles_router
 from .tarjetas import router as tarjetas_router
@@ -27,6 +28,7 @@ __all__ = [
     "vistas_router",
     "fichajes_router",
     "noticias_router",
+    "media_router",
     "estadisticas_router",
     "goles_router",
     "tarjetas_router",
