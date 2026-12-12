@@ -512,3 +512,159 @@ def test_preview_con_foto_que_no_es_imagen(client, auth, carpeta_fotos, monkeypa
     assert r.status_code == 200
     assert r.json()["foto"] is None
     assert "no se pudo usar" in r.json()["aviso_foto"]
+
+
+# ─── Limpieza nocturna ───────────────────────────────────────────────────────
+
+def _envejecer(ruta, horas):
+    import os
+    import time
+
+    momento = time.time() - horas * 3600
+    os.utime(ruta, (momento, momento))
+
+
+def _ejecutar_sql(sql, **params):
+    from sqlalchemy import text
+    from app.database import engine
+
+    with engine.begin() as conn:
+        conn.execute(text(sql), params)
+
+
+def _existe_fila(id_media):
+    from sqlalchemy import text
+    from app.database import engine
+
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT 1 FROM media WHERE id_media = :id"), {"id": id_media}).first() is not None
+
+
+def _archivos(carpeta, foto):
+    return [carpeta / v["url"].removeprefix("/media/") for v in foto["variantes"]]
+
+
+def test_limpieza_nocturna(client, auth, carpeta_fotos):
+    from app.database import SessionLocal
+    from app.services.limpieza_media_services import limpiar
+
+    h = auth["editor"]
+    (carpeta_fotos / ".media-raiz").touch()
+
+    suelta_nueva = _subir(client, h).json()
+    suelta_vieja = _subir(client, h).json()
+    en_noticia = _subir(client, h).json()
+    quitada = _subir(client, h).json()
+    r = client.post("/api/noticias/", json={
+        "titulo": "Limpieza", "texto": "x", "fotos": [en_noticia["id_media"], quitada["id_media"]],
+    }, headers=h)
+    id_noticia = r.json()["id_noticia"]
+    client.put(f"/api/noticias/{id_noticia}", json={"fotos": [en_noticia["id_media"]]}, headers=h)
+    _ejecutar_sql(
+        "UPDATE media SET creado_en = now() - interval '25 hours' WHERE id_media = :id",
+        id=suelta_vieja["id_media"],
+    )
+
+    carpeta_mes = _archivos(carpeta_fotos, en_noticia)[0].parent
+    huerfano_viejo = carpeta_mes / f"{uuid.uuid4()}-800.webp"
+    huerfano_nuevo = carpeta_mes / f"{uuid.uuid4()}-800.webp"
+    temporal = carpeta_mes / ".subiendo-abc123"
+    desconocido = carpeta_fotos / "notas.txt"
+    for archivo in (huerfano_viejo, huerfano_nuevo, temporal, desconocido):
+        archivo.write_bytes(b"x")
+    _envejecer(huerfano_viejo, 2)
+    _envejecer(temporal, 2)
+
+    # Simulación: informa, no toca nada.
+    db = SessionLocal()
+    try:
+        simulado = limpiar(db, aplicar=False)
+    finally:
+        db.close()
+    assert simulado.abandonadas >= 1
+    assert all(a.exists() for a in _archivos(carpeta_fotos, quitada))
+    assert huerfano_viejo.exists() and temporal.exists()
+
+    db = SessionLocal()
+    try:
+        resumen = limpiar(db, aplicar=True)
+    finally:
+        db.close()
+
+    # La quitada de la noticia y la suelta vieja: sin archivos y sin fila.
+    for foto in (quitada, suelta_vieja):
+        assert not any(a.exists() for a in _archivos(carpeta_fotos, foto))
+        assert not _existe_fila(foto["id_media"])
+    # Las vigentes quedan intactas.
+    for foto in (suelta_nueva, en_noticia):
+        assert all(a.exists() for a in _archivos(carpeta_fotos, foto))
+        assert _existe_fila(foto["id_media"])
+    # Huérfanos y temporales viejos se borran; lo reciente y lo ajeno, no.
+    assert not huerfano_viejo.exists() and not temporal.exists()
+    assert huerfano_nuevo.exists() and desconocido.exists()
+    assert "notas.txt" in resumen.desconocidos
+    assert any(u.endswith(_archivos(carpeta_fotos, quitada)[0].name) for u in resumen.urls_borradas)
+    assert resumen.purga_cloudflare == "sin configurar"
+
+    # El índice dice qué foto es de qué noticia, en orden, con sus archivos.
+    indice = (carpeta_fotos / "indice-fotos.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert indice[0] == "id_noticia;titulo;publicada;orden;id_foto;archivos"
+    fila = next(linea for linea in indice if en_noticia["id_media"] in linea).split(";")
+    assert fila[:2] == [str(id_noticia), "Limpieza"] and fila[3] == "1"
+    assert fila[5].split() == [v["url"].removeprefix("/media/") for v in en_noticia["variantes"]]
+    assert not any(quitada["id_media"] in linea for linea in indice), "lo borrado no va al índice"
+    assert not any(suelta_nueva["id_media"] in linea for linea in indice), "lo suelto no va al índice"
+    assert "indice-fotos.csv" not in resumen.desconocidos
+
+    # Una foto vigente sin su archivo es un problema a restaurar.
+    faltante = _archivos(carpeta_fotos, en_noticia)[1]
+    faltante.unlink()
+    db = SessionLocal()
+    try:
+        resumen = limpiar(db, aplicar=False)
+    finally:
+        db.close()
+    assert resumen.hay_problemas
+    assert str(faltante.relative_to(carpeta_fotos)) in resumen.faltantes
+
+
+def test_limpieza_no_corre_sin_testigo(carpeta_fotos):
+    from app.database import SessionLocal
+    from app.services.limpieza_media_services import limpiar
+
+    db = SessionLocal()
+    try:
+        with pytest.raises(RuntimeError, match="no parece montada"):
+            limpiar(db, aplicar=True)
+    finally:
+        db.close()
+
+
+def test_limpieza_borra_carpetas_vacias_menos_la_del_mes(carpeta_fotos):
+    from app.core.fechas import hoy_local
+    from app.database import SessionLocal
+    from app.services.limpieza_media_services import limpiar
+
+    (carpeta_fotos / ".media-raiz").touch()
+    vieja = carpeta_fotos / "2020" / "01"
+    vieja.mkdir(parents=True)
+    actual = carpeta_fotos / f"{hoy_local():%Y}" / f"{hoy_local():%m}"
+    actual.mkdir(parents=True, exist_ok=True)
+
+    db = SessionLocal()
+    try:
+        limpiar(db, aplicar=True)
+    finally:
+        db.close()
+    assert not (carpeta_fotos / "2020").exists()
+    assert actual.is_dir()
+    assert (carpeta_fotos / ".media-raiz").exists()
+
+
+def test_purga_de_cloudflare_con_y_sin_www(monkeypatch):
+    from app.services import limpieza_media_services as limpieza
+
+    monkeypatch.setattr(limpieza, "_SITE_URL", "https://hockeybariloche.com.ar")
+    assert limpieza._bases_publicas() == ["https://hockeybariloche.com.ar", "https://www.hockeybariloche.com.ar"]
+    monkeypatch.setattr(limpieza, "_SITE_URL", "https://www.hockeybariloche.com.ar")
+    assert limpieza._bases_publicas() == ["https://hockeybariloche.com.ar", "https://www.hockeybariloche.com.ar"]
