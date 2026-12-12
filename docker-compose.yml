@@ -66,6 +66,8 @@ services:
       - "80"
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # Fotos de noticias: nginx las sirve directo, solo lectura.
+      - ${MEDIA_HOST_DIR:-./media_local}:/srv/media:ro
     depends_on:
       - frontend
       - api
