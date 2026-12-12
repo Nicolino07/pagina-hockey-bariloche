@@ -1,6 +1,9 @@
 .adminWrapper {
   display: grid;
-  grid-template-columns: 1.2fr 0.8fr; /* Formulario más ancho que la previa */
+  /* Formulario más ancho que la previa. minmax(0, …): sin eso una columna no
+     puede ser más angosta que su contenido más ancho (el campo del link, la
+     tabla) y empuja la página de costado. */
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
   gap: 30px;
   padding: 24px;
   max-width: 1200px;
@@ -55,10 +58,9 @@
   border: 1px solid var(--border-color);
 }
 
-.previewCard img {
-  width: 100%;
+/* El alto va en el marco de la foto (ImagenNoticia), que es quien define la caja. */
+.previewFotoPrincipal {
   height: 200px;
-  object-fit: cover;
 }
 
 .previewContent {
@@ -97,12 +99,57 @@
 }
 
 .deleteBtn {
-  background: rgba(244, 67, 54, 0.1);
-  color: var(--color-danger);
-  border: 1px solid var(--color-danger);
+  background: var(--tint-red-medium);
+  color: var(--color-badge-red);
+  border: 1px solid var(--color-badge-red);
   padding: 6px 12px;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.editBtn {
+  background: var(--tint-primary-medium);
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary);
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.accionesFila {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* La noticia que se está editando, resaltada en la tabla. */
+.filaEditando td {
+  background: var(--tint-primary-medium);
+}
+
+.editandoAviso {
+  margin: -6px 0 14px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--tint-primary-medium);
+  color: var(--text-main);
+  font-size: 0.9rem;
+}
+
+.accionesForm {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.avisoInstagram {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--tint-primary-medium);
+  color: var(--text-main);
+  font-size: 0.85rem;
+  line-height: 1.4;
 }
 
 /* Toggle modo noticia propia / externa */
@@ -150,21 +197,24 @@
 
 .urlExternaRow {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
 .urlExternaInput {
-  flex: 1;
-  background: var(--bg-elevated);
+  flex: 1 1 220px;
+  min-width: 0;
+  background: var(--input-bg);
   border: 1px solid var(--border-color);
-  color: var(--text-heading);
+  color: var(--text-main);
   padding: 10px 12px;
   border-radius: 8px;
-  font-size: 0.95rem;
+  /* 16 px: con menos, el iPhone hace zoom al tocar el campo. */
+  font-size: 1rem;
 }
 
 .urlExternaError {
-  color: #f4a261;
+  color: var(--color-badge-amber);
   font-size: 0.85rem;
   margin: 0;
 }
@@ -213,20 +263,47 @@
 /* --- RESPONSIVIDAD --- */
 
 @media (max-width: 900px) {
+  /* Una sola columna, en el orden de uso: formulario, vista previa, tabla. */
   .adminWrapper {
-    grid-template-columns: 1fr; /* Todo en una sola columna */
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
   }
 
   .listSection {
-    grid-column: span 1;
-  }
-
-  .previewSection {
-    order: -1; /* En móvil, mostramos la previa arriba del formulario (opcional) */
+    grid-column: auto;
   }
 }
 
 @media (max-width: 600px) {
+  /* Menos margen: en un teléfono cada píxel de ancho es para el formulario. */
+  .adminWrapper {
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .formSection,
+  .previewSection,
+  .listSection {
+    padding: 16px;
+    border-radius: 12px;
+  }
+
+  .formSection h2,
+  .previewSection h2,
+  .listSection h2 {
+    font-size: 1.25rem;
+    margin-top: 0;
+  }
+
+  /* El botón de la vista previa debajo del link, a lo ancho. */
+  .urlExternaRow > * {
+    flex: 1 1 100%;
+  }
+
+  .accionesForm > * {
+    flex: 1 1 100%;
+  }
+
   /* Convertir tabla de noticias en lista para borrar fácil */
   .adminTable thead {
     display: none;
@@ -250,9 +327,47 @@
     font-size: 1.1rem;
   }
 
-  .deleteBtn {
-    width: 100%;
-    padding: 12px;
-    margin-top: 5px;
+  /* Editar y Borrar lado a lado, con área de toque cómoda. */
+  .accionesFila {
+    flex-wrap: nowrap;
+    margin-top: 4px;
   }
+
+  .deleteBtn,
+  .editBtn {
+    flex: 1;
+    padding: 12px;
+  }
+}
+
+/* Ayuda y avisos de los campos */
+.ayudaCampo {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  margin-top: 4px;
+}
+
+.avisoCampo {
+  color: var(--color-badge-amber);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  margin-top: 4px;
+}
+
+/* Vista previa de las fotos secundarias: cada una con su forma, sin recortar. */
+.previewGaleria {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+}
+
+.previewFotoSecundaria {
+  height: 70px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  display: block;
 }

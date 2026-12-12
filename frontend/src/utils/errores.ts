@@ -35,6 +35,11 @@ const NOMBRES_CAMPOS: Record<string, string> = {
   goles_visitante_manual: "Goles del visitante",
   ubicacion: "Ubicación",
   observaciones: "Observaciones",
+  titulo: "Título",
+  texto: "Texto",
+  epigrafe: "Epígrafe",
+  url_externa: "Enlace de la nota",
+  fotos: "Fotos",
 };
 
 /**
@@ -61,6 +66,12 @@ function formatearErrorValidacion(err: ErrorValidacion): string {
  */
 export function mensajeDeError(error: unknown, fallback: string): string {
   const respuesta = (error as { response?: { status?: number; data?: unknown } })?.response;
+
+  // Sin respuesta por tiempo: el pedido salió pero tardó más que el timeout
+  // (una foto grande con poca señal, por ejemplo).
+  if (!respuesta && (error as { code?: string })?.code === "ECONNABORTED") {
+    return "La operación tardó demasiado. Probá de nuevo.";
+  }
 
   // Sin respuesta: el request nunca llegó (backend caído o sin conexión).
   if (!respuesta) {
@@ -94,7 +105,7 @@ export function mensajeDeError(error: unknown, fallback: string): string {
   // 422 de FastAPI: lista de errores de validación campo por campo.
   if (Array.isArray(detail) && detail.length) {
     const lineas = (detail as ErrorValidacion[]).map(formatearErrorValidacion);
-    return `Hay datos incompletos o inválidos en la planilla:\n\n${lineas.join("\n")}`;
+    return `Hay datos incompletos o inválidos:\n\n${lineas.join("\n")}`;
   }
 
   if (detail && typeof detail === "object") {

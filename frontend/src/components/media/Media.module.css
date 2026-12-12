@@ -1,0 +1,196 @@
+/* Selector de fotos e indicador de espacio (panel de noticias). */
+
+.selector {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/*
+ * Filas de alto fijo y cada foto con su forma (como la galería de Google
+ * Fotos): una vertical queda angosta y alta, una horizontal ancha. No se
+ * recorta nada.
+ */
+.grilla {
+  --alto-fila: 130px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.item {
+  position: relative;
+  flex: 0 0 auto;
+  /* Lo justo para las tres flechas/botones debajo de una foto angosta. */
+  min-width: 108px;
+  max-width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--input-bg);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Subiendo o con error: lugar para el texto. */
+.itemSubida {
+  width: 170px;
+}
+
+.itemError {
+  border-color: var(--color-danger);
+}
+
+.miniatura {
+  display: block;
+  height: var(--alto-fila);
+  width: auto;
+  max-width: 100%;
+  margin-inline: auto;
+  /* Una panorámica más ancha que el formulario se achica sin deformarse. */
+  object-fit: contain;
+  background: var(--bg-elevated);
+}
+
+.itemSubida .miniatura {
+  width: 100%;
+  object-fit: cover;
+}
+
+@media (max-width: 600px) {
+  .grilla {
+    --alto-fila: 105px;
+  }
+}
+
+.principal {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  /* Siempre el azul de la marca: en modo oscuro --color-primary es celeste. */
+  background: var(--color-brand);
+  color: var(--text-on-brand);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.acciones {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px;
+}
+
+.acciones button,
+.estado button {
+  flex: 1;
+  min-height: 32px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-main);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.acciones button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.acciones .quitar {
+  color: var(--color-badge-red);
+}
+
+.estado {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.itemError .estado span {
+  color: var(--color-badge-red);
+}
+
+.estado progress {
+  width: 100%;
+}
+
+.zona {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  padding: 18px 12px;
+  border: 2px dashed var(--border-color);
+  border-radius: 10px;
+  background: var(--input-bg);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.zona strong {
+  color: var(--color-primary);
+  font-size: 1rem;
+}
+
+.zona:hover,
+.zonaActiva {
+  border-color: var(--color-primary);
+  background: var(--tint-primary-medium);
+}
+
+.aviso {
+  color: var(--color-badge-amber);
+  background: var(--tint-amber-weak);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+/* Indicador de espacio */
+.uso {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.usoTexto {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.usoTexto strong {
+  color: var(--text-main);
+}
+
+.barra {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+}
+
+.barraUsada {
+  height: 100%;
+  background: var(--color-success);
+}
+
+.barraAviso {
+  background: var(--color-warning);
+}

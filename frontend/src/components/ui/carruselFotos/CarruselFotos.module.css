@@ -1,0 +1,120 @@
+/*
+ * Escenario: a todo el ancho de la columna, con la proporción de la foto más
+ * vertical (--proporcion, la calcula el componente) y un alto máximo. Fondo
+ * liso: es lo que se ve alrededor de una foto que no llena el escenario. Las
+ * fotos van apiladas, enteras y centradas; solo la activa es visible y el
+ * cambio es un fundido.
+ */
+.carrusel {
+  position: relative;
+  width: 100%;
+  aspect-ratio: var(--proporcion, 16 / 9);
+  max-height: min(70vh, 640px);
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+/* El marco de cada foto llena la caja (su 16:9 propio no aplica acá). */
+.capa > span {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.capa {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+  pointer-events: none;
+}
+
+.capaActiva {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capa {
+    transition: none;
+  }
+}
+
+/* Flechas: discretas, sobre los bordes de la foto. */
+.flecha {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+  font-size: 1.8rem;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.2s, background 0.2s;
+}
+
+.flecha:hover,
+.flecha:focus-visible {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.anterior {
+  left: 12px;
+}
+
+.siguiente {
+  right: 12px;
+}
+
+/* Puntos: cuántas fotos hay y cuál se ve. */
+.puntos {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+/* El área tocable es más grande que el punto que se ve. */
+.punto {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.punto::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  transition: background 0.2s, transform 0.2s;
+}
+
+.puntoActivo::after {
+  background: #ffffff;
+  transform: scale(1.25);
+}
+
+/* En el celular la foto va de borde a borde, como el resto de la nota. */
+@media (max-width: 768px) {
+  .carrusel {
+    border-radius: 0;
+  }
+}

@@ -1,0 +1,66 @@
+/*
+ * Marco de la foto de una noticia.
+ *
+ * Como en los diarios deportivos (Olé, por ejemplo): la foto llena la caja y se
+ * recorta, sin bordes ni relleno. Las cajas tienen proporción fija para que
+ * todas las tarjetas se vean parejas, sea la foto apaisada o vertical.
+ *
+ * El recorte no es centrado: se corre hacia arriba (object-position en el
+ * componente) porque en las fotos de deporte las caras suelen estar en el
+ * tercio superior. Antes la foto se mostraba entera con un fondo desenfocado,
+ * pero con fotos verticales el relleno gris ocupaba más que la foto.
+ */
+.marco {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-elevated);
+}
+
+/*
+ * Miniatura: cuando el contenedor de la página define un alto (las tarjetas
+ * del home y del listado), gana ese `height: 100%` y esta proporción se
+ * ignora. Cuando no lo define, la caja toma forma de 16:9.
+ */
+.marcoMiniatura {
+  aspect-ratio: 16 / 9;
+}
+
+/* La foto grande de la nota: 16:9 a lo ancho de la columna. */
+.marcoDetalle {
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+/* Foto entera: el fondo lo pone el contenedor (el escenario del carrusel). */
+.marcoEntera {
+  background: transparent;
+}
+
+.imagen {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Publicación de Instagram sin foto subida: indica de dónde es la noticia. */
+.sinFotoInstagram {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: linear-gradient(135deg, #833ab4 0%, #c13584 45%, #f77737 100%);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 0.95rem;
+  text-align: center;
+  padding: 12px;
+}
+
+.iconoInstagram {
+  font-size: 2rem;
+  line-height: 1;
+}

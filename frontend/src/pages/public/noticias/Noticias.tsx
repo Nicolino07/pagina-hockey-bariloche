@@ -2,13 +2,18 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { obtenerNoticiasRecientes } from "../../../api/noticias.api";
+import ImagenNoticia from "../../../components/ui/imagenNoticia/ImagenNoticia";
+import type { Noticia } from "../../../types/noticia";
+import { permalinkInstagram } from "../../../utils/instagram";
+import { abrirEnPestanaNueva, urlHttpSegura } from "../../../utils/urlSegura";
 import styles from "./Noticias.module.css";
 
 import { useSeo } from "../../../hooks/useSeo";
 /**
  * Página pública de noticias.
  * Lista todas las novedades de la asociación en formato grilla.
- * Al hacer clic en una noticia navega al detalle de la misma.
+ * Al hacer clic en una noticia navega al detalle; una nota de otro sitio se
+ * abre en una pestaña nueva (Instagram no: se ve insertado en el detalle).
  */
 export default function Noticias() {
   useSeo({
@@ -17,7 +22,7 @@ export default function Noticias() {
       "Noticias del hockey sobre pista de Bariloche y Lagos del Sur: torneos, clubes, jugadores y novedades de la asociación.",
   });
 
-  const [noticias, setNoticias] = useState<any[]>([]);
+  const [noticias, setNoticias] = useState<Noticia[]>([]);
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
@@ -45,15 +50,31 @@ export default function Noticias() {
       </header>
 
       <div className={styles.mainGrid}>
-        {noticias.map((n) => (
+        {noticias.map((n, i) => (
           <article
             key={n.id_noticia}
             className={styles.newsCard}
-            onClick={() => n.url_externa ? window.open(n.url_externa, "_blank", "noopener,noreferrer") : navigate(`/noticias/${n.id_noticia}`)}
+            onClick={() => {
+              const destinoExterno = urlHttpSegura(n.url_externa);
+              // Instagram se ve dentro del sitio (post insertado en el detalle);
+              // el resto de las notas externas, en una pestaña nueva.
+              if (destinoExterno && !permalinkInstagram(destinoExterno)) abrirEnPestanaNueva(destinoExterno);
+              else navigate(`/noticias/${n.id_noticia}`);
+            }}
           >
             <div className={styles.imageWrapper}>
-              <img src={n.imagen_url || "/placeholder.jpg"} alt={n.titulo} />
-              {n.url_externa && <div className={styles.badgeExterno}>Nota de prensa</div>}
+              <ImagenNoticia
+                foto={n.fotos?.[0]}
+                src={n.imagen_url}
+                alt={n.titulo}
+                // La primera es la destacada: ocupa el ancho de la grilla y se ve al abrir.
+                prioridad={i === 0}
+                sizes={i === 0 ? "(max-width: 760px) 100vw, 700px" : undefined}
+                instagram={!!permalinkInstagram(n.url_externa)}
+              />
+              {n.url_externa && (
+                <div className={styles.badgeExterno}>{permalinkInstagram(n.url_externa) ? "Instagram" : "Nota de prensa"}</div>
+              )}
               {n.epigrafe && !n.url_externa && <div className={styles.epigrafe}>{n.epigrafe}</div>}
             </div>
             <div className={styles.content}>
@@ -62,7 +83,9 @@ export default function Noticias() {
               </span>
               <h2>{n.titulo}</h2>
               <p>{n.texto.substring(0, 150)}...</p>
-              <span className={styles.readMore}>{n.url_externa ? "Ver nota original →" : "Leer más →"}</span>
+              <span className={styles.readMore}>
+                {permalinkInstagram(n.url_externa) ? "Ver publicación →" : n.url_externa ? "Ver nota original ↗" : "Leer más →"}
+              </span>
             </div>
           </article>
         ))}

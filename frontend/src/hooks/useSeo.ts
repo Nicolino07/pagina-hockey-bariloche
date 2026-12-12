@@ -5,12 +5,21 @@ const SITE_NAME = "Hockey Bariloche";
 const SITE_URL = "https://hockeybariloche.com.ar";
 const DEFAULT_IMAGE = `${SITE_URL}/logoAHBLS.png`;
 
+/**
+ * URL absoluta para las redes y los buscadores. Las fotos de noticias se
+ * guardan con una ruta del sitio ("/media/2026/12/..."), y og:image necesita
+ * la dirección completa.
+ */
+export function urlAbsoluta(url: string): string {
+  return url.startsWith("/") ? `${SITE_URL}${url}` : url;
+}
+
 export interface SeoOptions {
   /** Título de la pestaña. Se le agrega " | Hockey Bariloche" salvo que sea el home. */
   title: string;
   /** Meta description (ideal entre 120 y 160 caracteres). */
   description: string;
-  /** Imagen para compartir en redes (URL absoluta). */
+  /** Imagen para compartir en redes (absoluta, o una ruta del sitio). */
   image?: string;
   /** Ruta canónica. Por defecto usa la ruta actual sin query string. */
   canonicalPath?: string;
@@ -89,12 +98,13 @@ export function useSeo({
     setMeta('meta[property="og:title"]', "property", "og:title", tituloCompleto);
     setMeta('meta[property="og:description"]', "property", "og:description", description);
     setMeta('meta[property="og:url"]', "property", "og:url", url);
-    setMeta('meta[property="og:image"]', "property", "og:image", image);
+    const imagen = urlAbsoluta(image);
+    setMeta('meta[property="og:image"]', "property", "og:image", imagen);
     setMeta('meta[property="og:type"]', "property", "og:type", type);
 
     setMeta('meta[name="twitter:title"]', "name", "twitter:title", tituloCompleto);
     setMeta('meta[name="twitter:description"]', "name", "twitter:description", description);
-    setMeta('meta[name="twitter:image"]', "name", "twitter:image", image);
+    setMeta('meta[name="twitter:image"]', "name", "twitter:image", imagen);
 
     setJsonLd(jsonLd);
     return () => setJsonLd(null);

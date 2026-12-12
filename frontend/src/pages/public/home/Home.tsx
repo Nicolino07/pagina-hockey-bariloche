@@ -9,6 +9,10 @@ import { obtenerStatsGlobales } from "../../../api/estadisticas.api";
 import { listarProximosPartidos } from "../../../api/fixture.api";
 import type { FixturePartido } from "../../../types/fixture";
 import type { PartidoResumen } from "../../../types/partido";
+import type { Noticia } from "../../../types/noticia";
+import ImagenNoticia from "../../../components/ui/imagenNoticia/ImagenNoticia";
+import { permalinkInstagram } from "../../../utils/instagram";
+import { abrirEnPestanaNueva, urlHttpSegura } from "../../../utils/urlSegura";
 
 import { useSeo } from "../../../hooks/useSeo";
 /**
@@ -24,7 +28,7 @@ export default function Home() {
   });
 
 
-  const [noticias, setNoticias] = useState<any[]>([]);
+  const [noticias, setNoticias] = useState<Noticia[]>([]);
   const [partidos, setPartidos] = useState<PartidoResumen[]>([]);
   const [proximosPartidos, setProximosPartidos] = useState<FixturePartido[]>([]);
   const [loading, setLoading] = useState(true);
@@ -197,7 +201,14 @@ export default function Home() {
             {noticias.map((n) => (
               <article key={n.id_noticia} className={styles.newsCard}>
                 <div className={styles.newsImageWrapper}>
-                  <img src={n.imagen_url || "/placeholder.jpg"} alt={n.titulo} />
+                  <ImagenNoticia
+                    foto={n.fotos?.[0]}
+                    src={n.imagen_url}
+                    alt={n.titulo}
+                    prioridad
+                    sizes="(max-width: 760px) 100vw, 400px"
+                    instagram={!!permalinkInstagram(n.url_externa)}
+                  />
                   
                   {/* Pie de foto suave en el margen inferior de la imagen */}
                   {n.epigrafe && (
@@ -222,9 +233,16 @@ export default function Home() {
                   </p>
                   
                   <div className={styles.newsFooter}>
-                    <button className={styles.readMoreBtn} onClick={() => navigate(`/noticias/${n.id_noticia}`)}>
-                      Leer noticia completa
-                    </button>
+                    {urlHttpSegura(n.url_externa) && !permalinkInstagram(n.url_externa) ? (
+                      // Nota de otro sitio: se abre en una pestaña nueva, sin salir de acá.
+                      <button className={styles.readMoreBtn} onClick={() => abrirEnPestanaNueva(n.url_externa)}>
+                        Ver nota original ↗
+                      </button>
+                    ) : (
+                      <button className={styles.readMoreBtn} onClick={() => navigate(`/noticias/${n.id_noticia}`)}>
+                        {permalinkInstagram(n.url_externa) ? "Ver publicación" : "Leer noticia completa"}
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>

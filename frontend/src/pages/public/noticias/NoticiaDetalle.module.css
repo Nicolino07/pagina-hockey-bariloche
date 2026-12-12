@@ -58,14 +58,12 @@
   margin: 0 -20px 50px -20px; /* Sobresale un poco a los costados */
   border-radius: 24px;
   overflow: hidden;
-  background-color: var(--bg-card);
+  /* El escenario de las fotos (CarruselFotos) y el epígrafe tienen el mismo
+     ancho: el de la columna. */
 }
 
+/* El tamaño y el recorte de la foto los manejan CarruselFotos e ImagenNoticia. */
 .mainImage img {
-  width: 100%;
-  height: auto;
-  max-height: 550px;
-  object-fit: cover;
   display: block;
 }
 
@@ -118,4 +116,29 @@
   .content {
     font-size: 1.05rem;
   }
+}
+
+/* Publicación de Instagram: enlace debajo del post insertado. */
+.enlaceOriginal {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+/* Nota de otro sitio: el enlace a la original, bien visible. Siempre en el
+   azul de la marca (en modo oscuro --color-primary es celeste y el texto
+   blanco no se leería). */
+.botonNotaOriginal {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 12px 20px;
+  border-radius: 10px;
+  background: var(--color-brand);
+  color: var(--text-on-brand);
+  font-weight: 600;
+  font-size: 1rem;
+  text-decoration: none;
+}
+
+.botonNotaOriginal:hover {
+  filter: brightness(1.15);
 }
