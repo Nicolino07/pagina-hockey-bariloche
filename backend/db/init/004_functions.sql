@@ -1170,4 +1170,18 @@ $$;
 -- una advertencia confirmable manejada en la aplicación. Ver migración 0038.)
 
 
+-- Borrar una noticia marca sus fotos para borrar (ver migración 0052). Va en
+-- la base para que ningún camino que borre noticias deje fotos colgadas.
+CREATE OR REPLACE FUNCTION fn_noticia_marca_media()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE media
+       SET borrado_en = COALESCE(borrado_en, CURRENT_TIMESTAMP),
+           id_noticia = NULL,
+           orden      = NULL
+     WHERE id_noticia = OLD.id_noticia;
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
 COMMIT;

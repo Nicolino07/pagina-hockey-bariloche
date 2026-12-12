@@ -72,7 +72,7 @@ def generar_sitemap(db: Session = Depends(get_db)) -> Response:
 
     noticias = (
         db.query(Noticia)
-        .filter(Noticia.borrado_en.is_(None), Noticia.url_externa.is_(None))
+        .filter(Noticia.url_externa.is_(None))
         .order_by(Noticia.creado_en.desc())
         .all()
     )

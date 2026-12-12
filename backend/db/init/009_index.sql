@@ -231,4 +231,13 @@ BEGIN
     EXECUTE format('ALTER DATABASE %I SET jit = off', current_database());
 END $$;
 
+-- =====================================================
+-- Fotos de noticias (migración 0052)
+-- La limpieza nocturna busca las marcadas para borrar y las subidas que nunca
+-- se vincularon a una noticia.
+-- =====================================================
+CREATE INDEX IF NOT EXISTS idx_media_marcada ON media (borrado_en) WHERE borrado_en IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_media_sin_noticia ON media (creado_en)
+    WHERE id_noticia IS NULL AND borrado_en IS NULL;
+
 COMMIT;

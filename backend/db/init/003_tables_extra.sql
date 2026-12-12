@@ -133,10 +133,10 @@ CREATE TABLE noticias (
     texto           TEXT NOT NULL,
     url_externa     TEXT,
 
-    -- Auditoría y Soft Delete
+    -- Auditoría. Sin borrado lógico: borrar una noticia es definitivo y marca
+    -- sus fotos para borrar (migración 0052, trg_noticia_marca_media).
     creado_en       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     actualizado_en  TIMESTAMP DEFAULT NULL,
-    borrado_en      TIMESTAMP DEFAULT NULL,
     creado_por      VARCHAR(100),
     actualizado_por VARCHAR(100)
 );
@@ -180,6 +180,37 @@ CREATE TABLE IF NOT EXISTS penal_definicion (
     actualizado_por         VARCHAR(100),
 
     CONSTRAINT chk_penal_orden_positivo CHECK (orden IS NULL OR orden > 0)
+);
+
+-- =====================================================
+-- MEDIA (fotos de noticias subidas al servidor, migración 0052)
+-- Cada foto pertenece a una sola noticia, hasta 4 por noticia (orden 1..4,
+-- la 1 es la principal). Recién subida no tiene noticia: se vincula al
+-- guardarla. borrado_en = marcada para borrar: deja de mostrarse y de contar
+-- para la cuota; la limpieza nocturna borra los archivos y después la fila.
+-- Borrar la noticia marca sus fotos (trg_noticia_marca_media).
+-- =====================================================
+CREATE TABLE IF NOT EXISTS media (
+    id_media     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id_noticia   INT REFERENCES noticias(id_noticia),
+    orden        SMALLINT,
+    ancho        INT NOT NULL,
+    alto         INT NOT NULL,
+    bytes_total  BIGINT NOT NULL,
+    variantes    JSONB NOT NULL,
+    creado_por   INT REFERENCES usuario(id_usuario) ON DELETE SET NULL,
+    creado_en    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    borrado_en   TIMESTAMP,
+
+    CONSTRAINT chk_media_dimensiones CHECK (ancho > 0 AND alto > 0),
+    CONSTRAINT chk_media_bytes CHECK (bytes_total > 0),
+    CONSTRAINT chk_media_variantes CHECK (
+        jsonb_typeof(variantes) = 'array' AND jsonb_array_length(variantes) > 0
+    ),
+    CONSTRAINT chk_media_orden CHECK (orden BETWEEN 1 AND 4),
+    CONSTRAINT chk_media_orden_con_noticia CHECK ((id_noticia IS NULL) = (orden IS NULL)),
+    CONSTRAINT chk_media_borrada_sin_noticia CHECK (borrado_en IS NULL OR id_noticia IS NULL),
+    CONSTRAINT uq_media_noticia_orden UNIQUE (id_noticia, orden) DEFERRABLE INITIALLY DEFERRED
 );
 
 COMMIT;

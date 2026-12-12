@@ -284,6 +284,18 @@ ON noticias
 FOR EACH ROW
 EXECUTE FUNCTION fn_auditoria_generica();
 
+CREATE TRIGGER trg_audit_media
+AFTER INSERT OR UPDATE OR DELETE
+ON media
+FOR EACH ROW
+EXECUTE FUNCTION fn_auditoria_generica();
+
+-- Borrar una noticia marca sus fotos para borrar (migración 0052).
+CREATE TRIGGER trg_noticia_marca_media
+BEFORE DELETE ON noticias
+FOR EACH ROW
+EXECUTE FUNCTION fn_noticia_marca_media();
+
 -- FASE (si existe en tu esquema)
 -- CREATE TRIGGER trg_audit_fase
 -- AFTER INSERT OR UPDATE OR DELETE

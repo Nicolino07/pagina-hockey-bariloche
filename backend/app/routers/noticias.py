@@ -1,8 +1,8 @@
 """
 Rutas para la gestión de noticias del sitio.
-- Lectura: acceso público (solo noticias no eliminadas).
+- Lectura: acceso público.
 - Creación y actualización: rol ADMIN o superior.
-- Eliminación (soft delete): rol ADMIN o superior.
+- Eliminación: definitiva (con sus fotos), rol ADMIN o superior.
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -24,11 +24,9 @@ router = APIRouter(prefix="/noticias", tags=["Noticias"])
 @router.get("/", response_model=List[NoticiaOut])
 def obtener_noticias_publicas(limit: int = 5, db: Session = Depends(get_db)):
     """
-    Obtiene las últimas noticias para el Home. 
-    Solo devuelve las que no han sido borradas.
+    Obtiene las últimas noticias para el Home.
     """
     noticias = db.query(Noticia)\
-        .filter(Noticia.borrado_en == None)\
         .order_by(Noticia.creado_en.desc())\
         .limit(limit)\
         .all()
@@ -37,7 +35,7 @@ def obtener_noticias_publicas(limit: int = 5, db: Session = Depends(get_db)):
 @router.get("/{id_noticia}", response_model=NoticiaOut)
 def obtener_detalle_noticia(id_noticia: int, db: Session = Depends(get_db)):
     """ Obtiene una noticia específica por su ID """
-    noticia = db.query(Noticia).filter(Noticia.id_noticia == id_noticia, Noticia.borrado_en == None).first()
+    noticia = db.get(Noticia, id_noticia)
     if not noticia:
         raise HTTPException(status_code=404, detail="Noticia no encontrada")
     return noticia
@@ -132,15 +130,16 @@ def actualizar_noticia(
 # 🔐 SUPERUSUARIO / ADMIN
 @router.delete("/{id_noticia}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_noticia(id_noticia: int, db: Session = Depends(get_db), current_user=Depends(require_admin)):
-    """ 
-    Soft Delete: No borra el registro, solo marca 'borrado_en'.
-    Ideal para administradores que cometen errores.
     """
-    noticia = db.query(Noticia).filter(Noticia.id_noticia == id_noticia).first()
-    
+    Elimina la noticia en forma definitiva. Sus fotos quedan marcadas para
+    borrar (trigger trg_noticia_marca_media) y la limpieza nocturna borra los
+    archivos.
+    """
+    noticia = db.get(Noticia, id_noticia)
+
     if not noticia:
         raise HTTPException(status_code=404, detail="Noticia no encontrada")
-    
-    noticia.borrado_en = datetime.now()
+
+    db.delete(noticia)
     db.commit()
     return None
