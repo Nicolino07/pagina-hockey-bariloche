@@ -6,11 +6,11 @@ Rutas para la gestión de noticias del sitio.
 - Eliminación: definitiva, con sus fotos.
 - Las fotos se suben aparte (routers/media.py) y se pasan por id.
 """
-from typing import List, Optional
+from typing import Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -25,18 +25,38 @@ from app.database import get_db
 from app.dependencies.permissions import require_noticias
 from app.models.usuario import Usuario
 from app.schemas.media import FotoOut
-from app.schemas.noticia import NoticiaCreate, NoticiaOut, NoticiaUpdate, PreviewUrlOut
+from app.schemas.noticia import (
+    NoticiaCreate,
+    NoticiaOut,
+    NoticiasPagina,
+    NoticiaUpdate,
+    PreviewUrlOut,
+)
 from app.services import media_services, noticias_services
 from app.utils.descarga_segura import DescargaNoPermitidaError, descargar
 
 router = APIRouter(prefix="/noticias", tags=["Noticias"])
 
-# --- RUTAS PÚBLICAS (Para el Home) ---
+# --- RUTAS PÚBLICAS ---
 
-@router.get("/", response_model=List[NoticiaOut])
-def obtener_noticias_publicas(limit: int = 5, db: Session = Depends(get_db)):
-    """Obtiene las últimas noticias para el Home y el listado."""
-    return noticias_services.listar_noticias_publicas(db, limit)
+# Tope de noticias por pedido: cada una viaja con su texto completo y sus fotos.
+MAX_NOTICIAS_POR_PAGINA = 50
+
+
+@router.get("/", response_model=NoticiasPagina)
+def obtener_noticias_publicas(
+    limit: int = Query(12, ge=1, le=MAX_NOTICIAS_POR_PAGINA),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+) -> NoticiasPagina:
+    """
+    Una página del listado, de la más nueva a la más vieja.
+
+    El home pide solo las que muestra; el listado público y el panel piden de
+    a tandas con `offset` mientras `hay_mas` sea verdadero.
+    """
+    noticias, hay_mas = noticias_services.listar_noticias_publicas(db, limit, offset)
+    return NoticiasPagina(items=[NoticiaOut.model_validate(n) for n in noticias], hay_mas=hay_mas)
 
 
 @router.get("/{id_noticia}", response_model=NoticiaOut)

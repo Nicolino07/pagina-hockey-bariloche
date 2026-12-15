@@ -267,6 +267,37 @@
   object-fit: cover;
 }
 
+/* Noticia fijada en portada: más grande que las demás. En pantallas medianas
+   ocupa toda la fila; en escritorio, dos tercios y las otras dos al costado. */
+.newsCardFijada {
+  grid-column: 1 / -1;
+}
+
+.newsCardFijada .newsImageWrapper {
+  height: 280px;
+}
+
+.newsCardFijada .newsContent h3 {
+  font-size: 1.6rem;
+}
+
+@media (min-width: 901px) {
+  .newsGrid.conFijada {
+    grid-template-columns: 2fr 1fr;
+  }
+
+  .newsGrid.conFijada .newsCardFijada {
+    grid-column: auto;
+    grid-row: span 2;
+  }
+
+  .newsGrid.conFijada .newsCardFijada .newsImageWrapper {
+    height: auto;
+    min-height: 280px;
+    flex-grow: 1;
+  }
+}
+
 .epigrafeSutil {
   position: absolute;
   bottom: 0;

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Optional
 from urllib.parse import urlparse
 
@@ -48,6 +48,13 @@ class NoticiaCreate(BaseModel):
     creado_por: Optional[str] = None
     # Ids de las fotos subidas con POST /media, en orden (la primera es la principal).
     fotos: Optional[List[uuid.UUID]] = Field(default=None, max_length=MAX_FOTOS_POR_NOTICIA)
+    # Tarjeta de 2 columnas en el listado público.
+    destacada: bool = False
+    # Primera en la portada y el listado; desfija la que estuviera fijada.
+    fijada: bool = False
+    # Último día que queda fijada (hora de Argentina); None = sin vencimiento.
+    # Solo cuenta con `fijada`.
+    fijada_hasta: Optional[date] = None
 
     _url_externa = field_validator("url_externa")(_validar_url_externa)
 
@@ -62,6 +69,11 @@ class NoticiaUpdate(BaseModel):
     # Si viene, la noticia queda exactamente con estas fotos y en este orden: las
     # que tenía y no vienen se borran. Si no viene, las fotos no se tocan.
     fotos: Optional[List[uuid.UUID]] = Field(default=None, max_length=MAX_FOTOS_POR_NOTICIA)
+    destacada: Optional[bool] = None
+    # Si viene: True la fija (hasta `fijada_hasta`; None = sin vencimiento) y
+    # desfija la que estuviera fijada; False la desfija. Si no viene, no cambia.
+    fijada: Optional[bool] = None
+    fijada_hasta: Optional[date] = None
 
     _url_externa = field_validator("url_externa")(_validar_url_externa)
 
@@ -86,6 +98,11 @@ class NoticiaOut(NoticiaBase):
     creado_por: Optional[str] = None
     # Fotos subidas, en orden, con sus versiones para armar el `srcset`.
     fotos: List[FotoOut] = []
+    destacada: bool = False
+    # Si hoy está fijada (se fijó y no venció). Una vencida sale como no fijada.
+    fijada: bool = False
+    # Último día que queda fijada; None = sin vencimiento. Solo vale con `fijada`.
+    fijada_hasta: Optional[date] = None
 
     @model_validator(mode="after")
     def _foto_principal(self) -> "NoticiaOut":
@@ -97,3 +114,10 @@ class NoticiaOut(NoticiaBase):
         if self.fotos:
             self.imagen_url = self.fotos[0].url
         return self
+
+
+class NoticiasPagina(BaseModel):
+    """Una página del listado de noticias (GET /noticias/)."""
+    items: List[NoticiaOut]
+    # Si quedan noticias más viejas para pedir con el siguiente `offset`.
+    hay_mas: bool

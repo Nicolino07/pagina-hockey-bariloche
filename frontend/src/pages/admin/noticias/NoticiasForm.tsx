@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import { obtenerNoticiasRecientes, crearNoticia, actualizarNoticia, eliminarNoticia, previewUrlExterna } from "../../../api/noticias.api";
+import { useState, useCallback, useRef } from "react";
+import { crearNoticia, actualizarNoticia, eliminarNoticia, previewUrlExterna } from "../../../api/noticias.api";
 import { descartarFoto, MAX_FOTOS_NOTICIA } from "../../../api/media.api";
 import ImagenNoticia from "../../../components/ui/imagenNoticia/ImagenNoticia";
 import SelectorFotos from "../../../components/media/SelectorFotos";
 import UsoMedia from "../../../components/media/UsoMedia";
+import { useNoticiasPaginadas } from "../../../hooks/useNoticiasPaginadas";
 import type { Foto, Noticia } from "../../../types/noticia";
 import { mensajeDeError } from "../../../utils/errores";
 import Button from "../../../components/ui/button/Button";
@@ -11,15 +12,51 @@ import styles from "./NoticiasForm.module.css";
 import { dominioDe, urlHttpSegura } from "../../../utils/urlSegura";
 import { permalinkInstagram } from "../../../utils/instagram";
 
-// Cuántas noticias lista la tabla de gestión (las más recientes primero).
-const NOTICIAS_EN_TABLA = 50;
+// Cuántas noticias trae la tabla de gestión por tanda (las más recientes
+// primero); «Ver más» trae las siguientes, hasta la más vieja.
+const NOTICIAS_POR_TANDA = 20;
 
 const FORM_VACIO = { titulo: "", epigrafe: "", texto: "", url_externa: "", creado_por: "Admin Local" };
 
+/** "AAAA-MM-DD" de una fecha, en la hora de quien edita. */
+function aIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** Vencimiento por defecto de una noticia fijada: dentro de un mes. */
+function fechaEnUnMes(): string {
+  const hoy = new Date();
+  const enUnMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, hoy.getDate());
+  // El 31/1 + un mes no existe: queda el último día de febrero.
+  if (enUnMes.getDate() !== hoy.getDate()) enUnMes.setDate(0);
+  return aIso(enUnMes);
+}
+
+/** "2027-01-15" → "15/01/2027" (sin pasar por Date, que la movería de día por la zona horaria). */
+function fechaCorta(iso: string): string {
+  const [a, m, d] = iso.split("-");
+  return `${d}/${m}/${a}`;
+}
+
+/** Dónde se ve la noticia: destacada en el listado y fijada en portada. */
+type Ubicacion = { destacada: boolean; fijada: boolean; fijadaHasta: string; sinVencimiento: boolean };
+
+const ubicacionVacia = (): Ubicacion => ({ destacada: false, fijada: false, fijadaHasta: fechaEnUnMes(), sinVencimiento: false });
+
 export default function Noticias() {
-  const [noticias, setNoticias] = useState<Noticia[]>([]);
+  const {
+    noticias,
+    setNoticias,
+    hayMas,
+    cargando: cargandoLista,
+    cargandoMas,
+    error: errorLista,
+    cargarMas,
+    recargar,
+  } = useNoticiasPaginadas(NOTICIAS_POR_TANDA);
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState(FORM_VACIO);
+  const [ubicacion, setUbicacion] = useState<Ubicacion>(ubicacionVacia);
   // La noticia que se está editando; null = alta de una nueva.
   const [editando, setEditando] = useState<Noticia | null>(null);
   const seccionForm = useRef<HTMLElement>(null);
@@ -38,15 +75,6 @@ export default function Noticias() {
   // Cambia después de subir o borrar: el indicador de espacio se vuelve a consultar.
   const [versionUso, setVersionUso] = useState(0);
   const refrescarUso = useCallback(() => setVersionUso(v => v + 1), []);
-
-  useEffect(() => {
-    fetchNoticias();
-  }, []);
-
-  const fetchNoticias = async () => {
-    const data = await obtenerNoticiasRecientes(NOTICIAS_EN_TABLA);
-    setNoticias(data);
-  };
 
   const handleInput = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setForm({ ...form, [e.target.name]: e.target.value });
@@ -107,6 +135,7 @@ export default function Noticias() {
   /** Deja el formulario vacío, listo para una noticia nueva. */
   const limpiarFormulario = () => {
     setForm(FORM_VACIO);
+    setUbicacion(ubicacionVacia());
     setFotos([]);
     setUrlPreview("");
     setErrorPreview(null);
@@ -124,6 +153,12 @@ export default function Noticias() {
       texto: n.texto,
       url_externa: n.url_externa || "",
       creado_por: n.creado_por || "",
+    });
+    setUbicacion({
+      destacada: n.destacada,
+      fijada: n.fijada,
+      fijadaHasta: n.fijada && n.fijada_hasta ? n.fijada_hasta : fechaEnUnMes(),
+      sinVencimiento: n.fijada && !n.fijada_hasta,
     });
     setFotos(n.fotos || []);
     setModoExterno(!!n.url_externa);
@@ -157,22 +192,34 @@ export default function Noticias() {
     // Si pegaron el link y no tocaron "Cargar vista previa", se usa igual.
     const urlExterna = form.url_externa
       || (modoExterno && urlHttpSegura(urlPreview.trim()) ? urlPreview.trim() : "");
+    const datosUbicacion = {
+      destacada: ubicacion.destacada,
+      fijada: ubicacion.fijada,
+      fijada_hasta: ubicacion.fijada && !ubicacion.sinVencimiento ? ubicacion.fijadaHasta : null,
+    };
+    // Fijar o desfijar cambia el orden (y puede desfijar otra): se recarga la
+    // tabla. Si no, se actualiza en el lugar: volver a pedirla la dejaría en la
+    // primera tanda y perdería de vista la noticia editada si era vieja.
+    const cambiaElOrden = ubicacion.fijada || !!editando?.fijada;
     try {
       if (editando) {
         // Sin creado_por: el autor no cambia al editar.
-        await actualizarNoticia(editando.id_noticia, {
+        const editada = await actualizarNoticia(editando.id_noticia, {
           titulo: form.titulo,
           texto: form.texto,
           epigrafe: form.epigrafe || null,
           url_externa: urlExterna || null,
           fotos: fotosIds,
+          ...datosUbicacion,
         });
+        if (!cambiaElOrden) setNoticias(prev => prev.map(n => (n.id_noticia === editada.id_noticia ? editada : n)));
       } else {
-        await crearNoticia({ ...form, url_externa: urlExterna || null, fotos: fotosIds });
+        const nueva = await crearNoticia({ ...form, url_externa: urlExterna || null, fotos: fotosIds, ...datosUbicacion });
+        if (!cambiaElOrden) setNoticias(prev => [nueva, ...prev]);
       }
+      if (cambiaElOrden) recargar();
       const eraEdicion = !!editando;
       limpiarFormulario();
-      fetchNoticias();
       refrescarUso();
       alert(eraEdicion ? "Cambios guardados" : "Noticia publicada correctamente");
     } catch (error) {
@@ -191,10 +238,25 @@ export default function Noticias() {
         return;
       }
       if (editando?.id_noticia === id) limpiarFormulario();
-      fetchNoticias();
+      setNoticias(prev => prev.filter(n => n.id_noticia !== id));
       refrescarUso();
     }
   };
+
+  /** La saca de la portada sin abrir la edición. */
+  const handleDesfijar = async (n: Noticia) => {
+    try {
+      await actualizarNoticia(n.id_noticia, { fijada: false });
+    } catch (error) {
+      alert(mensajeDeError(error, "No se pudo desfijar la noticia."));
+      return;
+    }
+    if (editando?.id_noticia === n.id_noticia) setUbicacion(u => ({ ...u, fijada: false }));
+    recargar();
+  };
+
+  // La fijada va primera en la tabla: siempre está cargada.
+  const otraFijada = noticias.find(n => n.fijada && n.id_noticia !== editando?.id_noticia);
 
   // Instagram no comparte la foto del post. La miniatura es opcional: sin
   // ella, el home y el listado muestran el recuadro de Instagram.
@@ -294,6 +356,56 @@ export default function Noticias() {
             <textarea name="texto" value={form.texto} onChange={handleInput} required rows={5} placeholder="Escribe aquí los detalles..." />
           </div>
 
+          <fieldset className={styles.ubicacion}>
+            <legend>Ubicación en el sitio</legend>
+            <label className={styles.opcion}>
+              <input
+                type="checkbox"
+                checked={ubicacion.destacada}
+                onChange={e => setUbicacion(u => ({ ...u, destacada: e.target.checked }))}
+              />
+              <span>⭐ <strong>Destacar</strong>: se ve más grande en el listado de noticias.</span>
+            </label>
+            <label className={styles.opcion}>
+              <input
+                type="checkbox"
+                checked={ubicacion.fijada}
+                onChange={e => setUbicacion(u => ({ ...u, fijada: e.target.checked }))}
+              />
+              <span>📌 <strong>Fijar en portada</strong>: va primera en el inicio y en el listado.</span>
+            </label>
+            {ubicacion.fijada && (
+              <div className={styles.fijacion}>
+                <label className={styles.opcion}>
+                  <span>Hasta el</span>
+                  <input
+                    type="date"
+                    className={styles.fechaFijada}
+                    value={ubicacion.fijadaHasta}
+                    min={aIso(new Date())}
+                    required={!ubicacion.sinVencimiento}
+                    disabled={ubicacion.sinVencimiento}
+                    onChange={e => setUbicacion(u => ({ ...u, fijadaHasta: e.target.value }))}
+                  />
+                  <span className={styles.ayudaCampo}>(inclusive)</span>
+                </label>
+                <label className={styles.opcion}>
+                  <input
+                    type="checkbox"
+                    checked={ubicacion.sinVencimiento}
+                    onChange={e => setUbicacion(u => ({ ...u, sinVencimiento: e.target.checked }))}
+                  />
+                  <span>Tiempo indefinido (hasta que alguien la desfije)</span>
+                </label>
+                {otraFijada && (
+                  <small className={styles.avisoCampo}>
+                    ⚠️ Ahora está fijada «{otraFijada.titulo}». Al guardar, deja de estarlo: hay una sola fijada.
+                  </small>
+                )}
+              </div>
+            )}
+          </fieldset>
+
           <div className={styles.accionesForm}>
             <Button variant="primary" type="submit" disabled={loading || subiendoFotos}>
               {loading
@@ -358,6 +470,12 @@ export default function Noticias() {
             {noticias.map((n) => (
               <tr key={n.id_noticia} className={editando?.id_noticia === n.id_noticia ? styles.filaEditando : undefined}>
                 <td>
+                  {n.fijada && (
+                    <span className={styles.badgeFijada}>
+                      📌 Fijada{n.fijada_hasta ? ` hasta el ${fechaCorta(n.fijada_hasta)}` : " sin vencimiento"}
+                    </span>
+                  )}
+                  {n.destacada && <span className={styles.badgeDestacada}>⭐ Destacada</span>}
                   {n.url_externa && (
                     <span className={styles.badgeExterno}>{permalinkInstagram(n.url_externa) ? "Instagram" : "Prensa"}</span>
                   )}
@@ -366,12 +484,27 @@ export default function Noticias() {
                 <td>{new Date(n.creado_en).toLocaleDateString()}</td>
                 <td className={styles.accionesFila}>
                   <button onClick={() => handleEditar(n)} className={styles.editBtn}>✏️ Editar</button>
+                  {n.fijada && (
+                    <button onClick={() => handleDesfijar(n)} className={styles.editBtn}>📌 Desfijar</button>
+                  )}
                   <button onClick={() => handleDelete(n.id_noticia)} className={styles.deleteBtn}>🗑️ Borrar</button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        {cargandoLista && <p className={styles.estadoLista}>Cargando noticias...</p>}
+        {!cargandoLista && !noticias.length && !errorLista && (
+          <p className={styles.estadoLista}>Todavía no hay noticias.</p>
+        )}
+        {errorLista && <p className={styles.estadoLista}>{errorLista}</p>}
+        {hayMas && (
+          <div className={styles.verMas}>
+            <Button variant="outline" type="button" onClick={cargarMas} disabled={cargandoMas}>
+              {cargandoMas ? "Cargando..." : "Ver más noticias"}
+            </Button>
+          </div>
+        )}
       </section>
     </div>
   );

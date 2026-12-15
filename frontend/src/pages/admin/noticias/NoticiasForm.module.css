@@ -79,6 +79,19 @@
   font-style: italic;
 }
 
+/* Avisos y «Ver más» debajo de la tabla */
+.estadoLista {
+  margin-top: 15px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.verMas {
+  display: flex;
+  justify-content: center;
+  margin-top: 20px;
+}
+
 /* Tabla de Gestión */
 .adminTable {
   width: 100%;
@@ -370,4 +383,73 @@
   object-fit: contain;
   border-radius: 6px;
   display: block;
+}
+
+/* Ubicación en el sitio: destacar y fijar en portada */
+.ubicacion {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+}
+
+.ubicacion legend {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  font-weight: 600;
+  padding: 0 6px;
+}
+
+.opcion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.opcion input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+.fijacion {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 26px;
+}
+
+.fechaFijada {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-heading);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 0.95rem;
+}
+
+.fechaFijada:disabled {
+  opacity: 0.5;
+}
+
+/* Marcas en la tabla */
+.badgeFijada,
+.badgeDestacada {
+  display: inline-block;
+  font-size: 0.65rem;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-weight: 600;
+  margin-right: 8px;
+  border: 1px solid var(--color-badge-amber);
+  color: var(--color-badge-amber);
 }

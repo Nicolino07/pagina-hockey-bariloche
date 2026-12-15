@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { obtenerPartidosRecientes, obtenerDetallePartido } from "../../../api/partidos.api";
 import Button from "../../../components/ui/button/Button";
 import PartidoDetalleModal from "../../../components/partidos/PartidoDetalleModal";
-import { obtenerNoticiasRecientes } from "../../../api/noticias.api";
+import { obtenerNoticias } from "../../../api/noticias.api";
 import { obtenerStatsGlobales } from "../../../api/estadisticas.api";
 import { listarProximosPartidos } from "../../../api/fixture.api";
 import type { FixturePartido } from "../../../types/fixture";
@@ -15,6 +15,13 @@ import { permalinkInstagram } from "../../../utils/instagram";
 import { abrirEnPestanaNueva, urlHttpSegura } from "../../../utils/urlSegura";
 
 import { useSeo } from "../../../hooks/useSeo";
+
+// Noticias que muestra la portada; el resto está en /noticias.
+const NOTICIAS_EN_PORTADA = 3;
+
+/** El comienzo del texto, con "..." si sigue. */
+const recortar = (texto: string, largo: number) => (texto.length > largo ? `${texto.substring(0, largo)}...` : texto);
+
 /**
  * Página de inicio pública.
  * Muestra estadísticas globales (partidos y goles), las últimas noticias
@@ -48,13 +55,14 @@ export default function Home() {
         const [partidosData, noticiasData, statsData, proximosData] = await Promise.all([
           // La portada muestra los últimos 8: se piden solo esos.
           obtenerPartidosRecientes({ limit: 8 }),
-          obtenerNoticiasRecientes(),
+          // Y las 3 noticias que muestra: nada de más, para que la portada sea liviana.
+          obtenerNoticias(NOTICIAS_EN_PORTADA),
           obtenerStatsGlobales(),
           listarProximosPartidos(),
         ]);
 
         setPartidos(partidosData);
-        setNoticias(noticiasData.slice(0, 3));
+        setNoticias(noticiasData.items);
         setStats(statsData);
         const ahora = Date.now();
         const vigentes = proximosData.filter((p) => {
@@ -197,16 +205,17 @@ export default function Home() {
             </Button>
           </div>
 
-          <div className={styles.newsGrid}>
+          {/* La fijada viene primera y se ve más grande que las demás. */}
+          <div className={`${styles.newsGrid} ${noticias[0]?.fijada ? styles.conFijada : ""}`}>
             {noticias.map((n) => (
-              <article key={n.id_noticia} className={styles.newsCard}>
+              <article key={n.id_noticia} className={`${styles.newsCard} ${n.fijada ? styles.newsCardFijada : ""}`}>
                 <div className={styles.newsImageWrapper}>
                   <ImagenNoticia
                     foto={n.fotos?.[0]}
                     src={n.imagen_url}
                     alt={n.titulo}
                     prioridad
-                    sizes="(max-width: 760px) 100vw, 400px"
+                    sizes={n.fijada ? "(max-width: 900px) 100vw, 800px" : "(max-width: 760px) 100vw, 400px"}
                     instagram={!!permalinkInstagram(n.url_externa)}
                   />
                   
@@ -229,7 +238,7 @@ export default function Home() {
                   <h3>{n.titulo}</h3>
                   
                   <p className={styles.newsExcerpt}>
-                    {n.texto.length > 110 ? `${n.texto.substring(0, 110)}...` : n.texto}
+                    {recortar(n.texto, n.fijada ? 240 : 110)}
                   </p>
                   
                   <div className={styles.newsFooter}>

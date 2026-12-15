@@ -133,6 +133,15 @@ CREATE TABLE noticias (
     texto           TEXT NOT NULL,
     url_externa     TEXT,
 
+    -- Destacada: tarjeta de 2 columnas en el listado. Fijada: primera en la
+    -- portada y el listado; fijada_hasta = último día (hora de Argentina),
+    -- NULL = sin vencimiento. Una sola fijada (uq_noticias_una_fijada). 0053.
+    destacada       BOOLEAN NOT NULL DEFAULT false,
+    fijada_en       TIMESTAMP,
+    fijada_hasta    DATE,
+    CONSTRAINT ck_noticias_vencimiento_de_fijada
+        CHECK (fijada_hasta IS NULL OR fijada_en IS NOT NULL),
+
     -- Auditoría. Sin borrado lógico: borrar una noticia es definitivo y marca
     -- sus fotos para borrar (migración 0052, trg_noticia_marca_media).
     creado_en       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

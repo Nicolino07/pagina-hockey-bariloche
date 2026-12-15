@@ -240,4 +240,11 @@ CREATE INDEX IF NOT EXISTS idx_media_marcada ON media (borrado_en) WHERE borrado
 CREATE INDEX IF NOT EXISTS idx_media_sin_noticia ON media (creado_en)
     WHERE id_noticia IS NULL AND borrado_en IS NULL;
 
+-- =====================================================
+-- Noticia fijada en portada (migración 0053): una sola a la vez. Una vencida
+-- ocupa el lugar hasta que se fija otra (fijar desfija las demás).
+-- =====================================================
+CREATE UNIQUE INDEX IF NOT EXISTS uq_noticias_una_fijada
+    ON noticias ((true)) WHERE fijada_en IS NOT NULL;
+
 COMMIT;

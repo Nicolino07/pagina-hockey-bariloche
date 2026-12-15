@@ -12,13 +12,31 @@ export type NoticiaEntrada = {
   creado_por?: string | null;
   /** Ids de las fotos subidas, en orden: la primera es la principal. */
   fotos?: string[];
+  /** Tarjeta de 2 columnas en el listado público. */
+  destacada?: boolean;
+  /** true la fija (y desfija la que estuviera fijada); false la desfija; sin enviar, no cambia. */
+  fijada?: boolean;
+  /** Último día que queda fijada ("AAAA-MM-DD"); null = sin vencimiento. */
+  fijada_hasta?: string | null;
 };
 
 // --- FUNCIONES PÚBLICAS (Usan axiosPublic) ---
 
-export const obtenerNoticiasRecientes = async (limit: number = 5): Promise<Noticia[]> => {
-  // Usamos axiosPublic porque cualquier usuario debe ver el home/lista
-  const res = await axiosPublic.get(`/noticias/`, { params: { limit } }); // ✅ Barra final
+/** Una página del listado de noticias. */
+export type NoticiasPagina = {
+  /** La fijada primero; después, de la más nueva a la más vieja. */
+  items: Noticia[];
+  /** Si quedan noticias más viejas para pedir. */
+  hay_mas: boolean;
+};
+
+/**
+ * Una página de noticias: primero la fijada (si hay), después de la más nueva
+ * a la más vieja. Pública: la usan el
+ * home (solo las que muestra), el listado y el panel (de a tandas con `offset`).
+ */
+export const obtenerNoticias = async (limit: number, offset: number = 0): Promise<NoticiasPagina> => {
+  const res = await axiosPublic.get(`/noticias/`, { params: { limit, offset } }); // ✅ Barra final
   return res.data;
 };
 

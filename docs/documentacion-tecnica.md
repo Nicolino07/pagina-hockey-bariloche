@@ -720,9 +720,19 @@ Entradas de contenido publicables en el sitio.
 | `epigrafe` | VARCHAR(255) | Epígrafe/bajada (opcional) |
 | `texto` | TEXT | Cuerpo de la noticia |
 | `url_externa` | TEXT | Nota de otro sitio o post de Instagram (opcional, solo http/https) |
+| `destacada` | BOOLEAN | Tarjeta de 2 columnas en el listado público (migración `0053`) |
+| `fijada_en` | TIMESTAMP | Cuándo se fijó en portada; NULL = no está fijada (`0053`) |
+| `fijada_hasta` | DATE | Último día que sigue fijada, hora de Argentina; NULL = sin vencimiento (`0053`) |
 
 Sin borrado lógico (migración `0052`): borrar una noticia es definitivo y el trigger
 `trg_noticia_marca_media` marca sus fotos para borrar.
+
+**Una sola fijada a la vez** (`uq_noticias_una_fijada`, índice único parcial sobre
+`fijada_en`). Al vencer no se toca la fila: deja de contar porque se compara con el día
+de hoy (`Noticia.fijada`, propiedad híbrida, con el día de Argentina calculado en
+Python y no en la base, que está en UTC). Una vencida ocupa el lugar hasta que se fija
+otra: fijar desfija las demás bajo `pg_advisory_xact_lock(410043)`
+(`noticias_services._fijar`).
 
 **`media`**
 Fotos de noticias subidas al servidor (migración `0052`). Ver [Fotos de noticias](#fotos-de-noticias).
@@ -923,7 +933,7 @@ Nombres de ronda según cantidad de partidos: `Repechaje`, `Octavos de Final`, `
 #### Noticias (`/api/noticias`)
 | Método | Ruta | Rol mínimo |
 |--------|------|-----------|
-| GET | `/` | Público (`?limit=`, default 5) |
+| GET | `/` | Público (`?limit=` 1–50, default 12; `?offset=`) |
 | GET | `/{id}` | Público |
 | POST | `/` | Editor |
 | PUT | `/{id}` | Editor |
@@ -936,6 +946,21 @@ al panel de noticias. Al crear y editar se pasan las fotos ya subidas en `fotos`
 trae `fotos` con sus versiones (para el `srcset`) e `imagen_url` = la foto principal.
 `preview-url` lee la nota de otro sitio con `utils/descarga_segura.py` (solo direcciones
 públicas, anti-SSRF) y, si trae foto, la guarda como foto propia.
+
+`GET /` devuelve una página: `{ items, hay_mas }`, primero la fijada (si hay y no
+venció) y después de la más nueva a la más vieja (`creado_en` desc, `id_noticia` desc).
+El home pide solo las 3 que muestra; el listado público (de a 12) y la tabla del panel
+(de a 20) piden la siguiente tanda con `offset` = las que ya tienen, mientras `hay_mas`
+(hook `useNoticiasPaginadas`).
+
+Destacar y fijar: al crear y editar van `destacada`, `fijada` y `fijada_hasta`
+(`AAAA-MM-DD`, inclusive; `null` = sin vencimiento; una fecha pasada da 422). Al editar,
+sin `fijada` no cambia; `fijada: true` desfija la que estuviera fijada y, si ya estaba
+fijada, solo cambia el vencimiento. La salida trae `fijada` = si hoy está fijada (una
+vencida sale `false`). En el sitio: la fijada va primera y más grande en el home (dos
+tercios del ancho en escritorio) y primera en `/noticias`; las destacadas ocupan dos
+columnas en `/noticias` (en celular, una). El panel propone un mes de vencimiento, con
+la opción «Tiempo indefinido», y tiene un botón «Desfijar» en la tabla.
 
 #### Fotos de noticias (`/api/media`)
 | Método | Ruta | Rol mínimo |
@@ -1103,6 +1128,7 @@ Consultar `ALEMBIC_MANUAL.txt` en la raíz para el flujo de trabajo detallado.
 | `0015` | Sistema de playoff: crea tabla `fixture_playoff_ronda`; agrega en `fixture_partido` las columnas `id_fixture_playoff_ronda` (FK), `placeholder_local`, `placeholder_visitante`; hace nullable `id_equipo_local` e `id_equipo_visitante`; actualiza constraint de equipos distintos para permitir NULLs |
 | `0016` – `0051` | Ver el docstring de cada archivo en `backend/alembic/versions/` |
 | `0052` | Fotos de noticias: tabla `media`, trigger `trg_noticia_marca_media` y auditoría. Borrado de noticias definitivo: elimina las que estaban borradas y quita `noticias.borrado_en` |
+| `0053` | Noticias destacadas y fijada en portada: `noticias.destacada`, `fijada_en`, `fijada_hasta` e índice `uq_noticias_una_fijada` (una sola fijada) |
 
 ### Aplicar migraciones en producción (VPS)
 
