@@ -101,8 +101,14 @@ Para torneos de tipo **Playoff** o **Copa**, en lugar de la tabla de posiciones 
 
 ### Noticias
 
-- Listado de noticias publicadas con fecha.
-- Al hacer clic en una noticia se abre el contenido completo.
+- Listado de noticias publicadas con fecha, con la foto principal de cada una.
+- Al hacer clic en una noticia se abre el contenido completo. Si tiene varias fotos, pasan
+  solas cada 6 segundos; también se pueden pasar con las flechas o los puntos.
+- **Notas de prensa** (de un diario u otro sitio): desde el listado y el home se abren en
+  una **pestaña nueva**, sin salir del sitio. Si se entra a una por un link compartido, se
+  ve la noticia con un botón «Leer la nota completa en ‹sitio› ↗».
+- **Publicaciones de Instagram:** se ven dentro de la noticia, como en Instagram (foto,
+  carrusel o video).
 
 ---
 
@@ -144,7 +150,7 @@ El sistema tiene cuatro roles de usuario:
 | Rol | Descripción |
 |-----|-------------|
 | **Lector** | Solo puede ver información interna. Sin acceso a edición. |
-| **Editor** | Puede cargar planillas de partidos y exportar el fixture a PDF. |
+| **Editor** | Puede cargar planillas de partidos, exportar el fixture a PDF y publicar noticias. |
 | **Administrador** | Gestiona el fixture completo, personas, equipos, planteles, fichajes y noticias. |
 | **Superusuario** | Control total del sistema: clubes, torneos, usuarios. |
 
@@ -158,7 +164,7 @@ El sistema tiene cuatro roles de usuario:
 | Generar fixture automático | No | Sí | Sí |
 | Eliminar fixture completo | No | Sí | Sí |
 | Exportar fixture a PDF | Sí | Sí | Sí |
-| Crear y editar noticias | No | Sí | Sí |
+| Crear, editar y borrar noticias | Sí | Sí | Sí |
 | Gestionar personas | No | Sí | Sí |
 | Gestionar equipos | No | Sí | Sí |
 | Gestionar planteles | No | Sí | Sí |
@@ -175,7 +181,8 @@ El sistema tiene cuatro roles de usuario:
 
 ### Editor
 
-El rol **Editor** es para quienes cargan resultados de partidos.
+El rol **Editor** es para quienes cargan resultados de partidos. También puede publicar y
+editar noticias (ver [Gestionar noticias](#gestionar-noticias)).
 
 #### Cargar planilla de partido
 
@@ -228,7 +235,7 @@ El PDF incluye:
 
 ### Administrador
 
-El rol **Administrador** incluye todo lo que puede hacer el Editor, más la gestión completa del fixture y la gestión de personas, equipos, planteles, fichajes y noticias.
+El rol **Administrador** incluye todo lo que puede hacer el Editor, más la gestión completa del fixture y la gestión de personas, equipos, planteles y fichajes.
 
 #### Dos formas de organizar los partidos de un torneo
 
@@ -411,20 +418,50 @@ Un **fichaje** vincula a una persona con un club en un rol específico (jugador,
 
 #### Gestionar noticias
 
-**Crear noticia:**
-1. Ir a **Noticias** en el panel admin.
-2. Hacer clic en **Nueva noticia**.
-3. Completar título, contenido e imagen (opcional).
-4. Guardar para publicar.
+Lo pueden hacer el **Editor**, el **Administrador** y el **Superusuario**, desde
+**Noticias** en el panel.
 
-> También se puede pegar una URL externa para previsualizar automáticamente el título, imagen y descripción de ese contenido.
+**Publicar una noticia propia:**
+1. Elegir **Noticia propia**.
+2. Completar el **Título**.
+3. **Fotos** (opcional, hasta 4): tocar **Elegir fotos** o arrastrarlas hasta el recuadro.
+   Se aceptan JPG, PNG, WebP y HEIC (las del iPhone), de hasta 20 MB cada una. Se suben
+   enseguida y el sistema las achica solo: no hace falta reducirlas antes.
+   - **La primera es la principal:** es la que se ve en el home y en el listado. Con las
+     flechas ← → se cambia el orden; con ✕ se quita una foto.
+   - Mientras alguna foto se está subiendo, el botón de publicar espera.
+4. Completar el **Epígrafe** (pie de foto, opcional) y el **Contenido**.
+5. **Publicar Noticia**.
 
-**Editar noticia:**
-1. En el listado de noticias, hacer clic en **Editar**.
-2. Realizar los cambios y guardar.
+Arriba del formulario se ve el **espacio para fotos** de la página («1,2 GB de 5 GB»). Si
+avisa que queda poco, borrar noticias viejas o pedir que amplíen el límite.
 
-**Eliminar noticia:**
-Las noticias eliminadas no se borran permanentemente y pueden recuperarse si es necesario.
+**Compartir una nota de un diario:**
+1. Elegir **Compartir nota externa** y pegar el link de la nota.
+2. **Cargar vista previa:** completa el título y el copete, y si la nota trae foto la
+   guarda como foto propia (así no se pierde si el diario la cambia). Si no trae, avisa y
+   se puede subir una a mano.
+3. Revisar y **Publicar Noticia**.
+
+**Compartir una publicación de Instagram:** igual que una nota externa, pegando el link
+del post o reel. Instagram no deja tomar la foto: la noticia muestra la publicación
+insertada. Para que tenga miniatura en el home y el listado, subir una captura o la foto
+original en **Fotos**; si no, se ve un recuadro «Ver publicación de Instagram».
+
+**Editar una noticia:**
+1. En la tabla de abajo, tocar **Editar**: la noticia se carga en el formulario.
+2. Cambiar textos y fotos (agregar, quitar, reordenar).
+3. **Guardar cambios**. Con **Cancelar** la noticia queda como estaba.
+
+Las fotos que se quitan se borran recién al guardar.
+
+**Borrar una noticia:** tocar **Borrar** y confirmar.
+
+> **Borrar es definitivo:** la noticia y sus fotos no se pueden recuperar (tampoco desde
+> los backups). Si una noticia tiene un error, conviene **editarla**.
+
+> **Noticias viejas:** las publicadas antes de diciembre de 2026 muestran la foto desde el
+> sitio del diario. Si esa foto deja de verse, editar la noticia y subir la foto.
 
 ---
 

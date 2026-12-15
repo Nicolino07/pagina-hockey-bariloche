@@ -1140,6 +1140,10 @@ docker compose exec api alembic history
 
 ## Backups
 
+> **Manual de uso** (para quien administra el VPS: revisar, hacer backups a mano, recuperar
+> en cada caso, mensajes de error): [`manual-backups.md`](manual-backups.md). Esta sección es
+> la referencia técnica.
+
 ### Cómo funciona (resumen)
 
 La página hace **un backup diario completo a Google Drive** a la **1:00** (`backup_diario.sh`, desde el cron del VPS). Son tres pasos, en este orden:

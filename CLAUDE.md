@@ -76,7 +76,8 @@ ejecutándola. Migración `0051`:
 
 Portado de la página de AAH (mismo sistema, mismos scripts de backup). Reemplaza
 el enlace a la foto de otro sitio en `noticias.imagen_url`. Detalle operativo en
-`docs/documentacion-tecnica.md` → «Fotos de noticias» y «Backups».
+`docs/documentacion-tecnica.md` → «Fotos de noticias» y «Backups»; manual de uso
+de los backups (operación del VPS) en `docs/manual-backups.md`.
 - **Tabla `media`** (migración `0052`): cada foto pertenece a **una sola
   noticia** (sin reutilización), hasta 4, `orden` 1..4 (la 1 es la principal).
   Recién subida queda suelta (`id_noticia` NULL). `borrado_en` = marcada para
